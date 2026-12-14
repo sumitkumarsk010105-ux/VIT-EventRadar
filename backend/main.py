@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException, Query
 from .models import SearchRequest, Filters, VerifyRequest, today
 from .services.ranking import rank, matches
 from .services.verification import verify
+from .services.agent_instructions import AGENT_INSTRUCTIONS
 from .services.cache import Cache
 from .services.discovery import SearchJob
 
@@ -21,6 +22,12 @@ tasks: set[asyncio.Task] = set()
 async def health() -> dict[str, str]:
     """Local liveness only. Never spend wallet credit on polling."""
     return {"status": "ok"}
+
+
+@app.get("/api/agent/config")
+async def agent_config() -> dict:
+    """Return the active autonomous agent instructions and validated SDK tool specs."""
+    return AGENT_INSTRUCTIONS.to_dict()
 
 
 def lookup(search_id: str) -> SearchJob:

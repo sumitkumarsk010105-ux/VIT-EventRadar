@@ -131,6 +131,9 @@ class ModelsAndExtraction(unittest.TestCase):
         summary = job.summary()
         self.assertEqual(summary["stage"], "Understanding request")
         self.assertTrue(summary["stages"])
+        self.assertIn("adaptive-rule-based", summary["decision_mode"])
+        self.assertIn("discovered_domains", summary)
+        self.assertIn("elapsed_seconds", summary)
 
     def test_untrusted_links(self):
         for url in ("javascript:alert(1)", URL + ".example.org", "https://devfolio.co@localhost",

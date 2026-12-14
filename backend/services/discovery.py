@@ -12,6 +12,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from backend.models import Event, SearchRequest
+from .agent_instructions import AGENT_INSTRUCTIONS
 from .cache import Cache, now
 from .extraction import BLOCKED, DYNAMIC, deduplicate, exclusion, extract, structured_event, identity
 from .provider import Provider, failure
@@ -76,6 +77,7 @@ class SearchJob:
         self.stage = "Understanding request"
         self.stages = []
         self.planned_queries = []
+        self.discovered_domains = set()
         self.mark("Understanding request", request.query or request.event_url or f"{request.institution} profile")
 
     def mark(self, stage: str, detail: str = ""):
@@ -133,11 +135,15 @@ class SearchJob:
         elif rows:
             origin = "mixed" if any(e.cached for e in rows) else "provider"
         live = {e.id for e in self.events + self.excluded if not e.cached}
+        elapsed = round(((self.completed_at or now()) - self.started_at).total_seconds(), 1)
         return {
             "local_matches": len(self.local), "live_matches": len(live),
             "new_events": len(live - self.known_ids) if self.request.query or self.request.event_url else None,
             "id": self.id, "status": self.status, "stage": self.stage,
             "stages": self.stages[-12:], "planned_queries": self.planned_queries[:12],
+            "discovered_domains": sorted(self.discovered_domains)[:20],
+            "decision_mode": AGENT_INSTRUCTIONS.decision_mode,
+            "elapsed_seconds": elapsed,
             "started_at": self.started_at,
             "completed_at": self.completed_at, "request": self.request,
             "cached": self.cached, "cache_hits": dict(hits), "calls": dict(counts),
@@ -170,7 +176,7 @@ class SearchJob:
                 self.mark("Search failed", self.error or "No sources succeeded")
             else:
                 self.mark("Ranking results", f"{len(deduplicate(self.events))} verified events")
-                self.mark("Search complete", f"{len(deduplicate(self.events))} events ready")
+                self.mark("Completed", f"{len(deduplicate(self.events))} events ready")
         if old and self.provider:
             # Keep last-known-good pages only for failed reads. New evidence wins.
             for item in old[1].get("events", []):
@@ -231,9 +237,9 @@ class SearchJob:
                         if index == 1 and row.discovered >= 5 and not self.request.broaden:
                             continue
                         if index > 0 and self.request.query:
-                            self.mark("Refining search", query)
+                            self.mark("Refining searches", query)
                         else:
-                            self.mark("Searching live internet", query)
+                            self.mark("Searching the internet", query)
                         row.status = "searching"
                         try:
                             results = await self.provider.search(scope, query, page)
@@ -244,6 +250,10 @@ class SearchJob:
                             continue
                         urls = [u for u in scope.candidates(results) if u not in seen
                                 and (not self.request.query or u not in self.inspected)]
+                        from urllib.parse import urlsplit
+                        self.discovered_domains.update(urlsplit(u).hostname for u in urls if urlsplit(u).hostname)
+                        if urls:
+                            self.mark("Discovering websites", f"{len(self.discovered_domains)} domain(s) discovered")
                         self.directories.update(r.url for r in results if r.url in urls and listing(r.url,r.title))
                         if index == 2 and source.name == "VIT":
                             urls = [u for u in urls if "gdg.community.dev" not in u or
@@ -259,7 +269,7 @@ class SearchJob:
                         seen.update(urls)
                         self.inspected.update(urls)
                         row.status = "extracting"
-                        self.mark("Inspecting websites", f"{len(urls)} URLs from {source.name}")
+                        self.mark("Inspecting pages", f"{len(urls)} URLs from {source.name}")
                         try:
                             batches = await asyncio.gather(*(self.details(scope,urls[n:n+5],row)
                                 for n in range(0,len(urls),5)),return_exceptions=True)
@@ -353,7 +363,7 @@ class SearchJob:
             elif self.request.query and (reason := query_rejection(self.request, event)):
                 row.skip(reason)
             else:
-                self.mark("Verifying event information", event.name)
+                self.mark("Verifying registration", event.name)
                 if self.request.query and not event.cached and event.verification_status=="page evidence" and event.event_url == (page.final_url or page.url):
                     from .verification import combine, inspect_page
                     state = combine(event,{event.event_url: inspect_page(page)})
@@ -392,12 +402,20 @@ class SearchJob:
                     if link == reg:
                         event.registration_url = link
                     return event
-        if not (DYNAMIC.search(page.text or "") or directory) or len(visited)>=3:
+        needs_agent = (
+            DYNAMIC.search(page.text or "")
+            or directory
+            or (self.request.query and len((page.text or "").strip()) < 900
+                and bool(re.search(r"hackathon|workshop|competition|buildathon|register|devfolio|unstop|luma",
+                                   (page.title or "") + " " + (page.text or ""), re.I)))
+        )
+        if not needs_agent or len(visited)>=3:
             return None
         if self.agent_limit <= 0:
             row.issues.append("JavaScript required, agent budget disabled or used: "+base)
             return None
         self.agent_limit -= 1
+        self.mark("Navigating dynamic websites", base)
         try:
             query = self.request.query or page.title or source.topic
             result = await self.provider.call("agent", self.provider.service.read_dynamic,base,query,3-len(visited))

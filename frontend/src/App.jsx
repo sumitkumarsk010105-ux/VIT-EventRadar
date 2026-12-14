@@ -176,6 +176,7 @@ export default function App() {
       {page!=='Saved' && job && !job.cached && job.new_events!=null &&
         <div className="alert" role="status">
           <strong>{job.request.query || 'Event link'}</strong> · {job.stage || job.status} · {job.local_matches} local matches · {job.live_matches} live web matches · {job.new_events} newly discovered
+          {job.elapsed_seconds != null && ` · ${job.elapsed_seconds}s`}
           {busy && job.calls && ` · ${job.calls.search} TinySearch · ${job.calls.fetch} TinyFetch · ${job.calls.agent} TinyAgent`}
           {!busy && !job.live_matches && job.status==='completed' && (sources.some(s=>s.undated?.length||s.issues.length) ? ' · Some pages could not be verified. No fresh match confirmed.' : ' · No upcoming matches on the pages checked.')}
         </div>}
@@ -220,9 +221,11 @@ export default function App() {
         <p>{s.failure_reason}</p>{s.issues.map((x,i)=><p key={i}>{x}</p>)}
         {s.undated?.map(url=><p key={url}><a href={url} target="_blank" rel="noopener noreferrer">Unverified date or details · {new URL(url).hostname} ↗</a></p>)}
         {Object.entries(s.excluded).map(([k,v])=><p key={k}>{k.replaceAll('_',' ')} · {v}</p>)}</details>)}
-      {job && <p className="note">This search used {job.calls.search} TinySearch, {job.calls.fetch} TinyFetch and {job.calls.agent} TinyAgent calls. Source counts are before deduplication.</p>}
+      {job && <p className="note">This search used {job.calls.search} TinySearch, {job.calls.fetch} TinyFetch and {job.calls.agent} TinyAgent calls{job.elapsed_seconds != null ? ` in ${job.elapsed_seconds}s` : ''}. Source counts are before deduplication.</p>}
+      {job?.decision_mode && <p className="note">Orchestration mode: {job.decision_mode}</p>}
       {job?.stages?.length > 0 && <details><summary>Agent workflow ({job.stages.length} stages)</summary>
         {job.stages.map((st,i)=><p key={i}><strong>{st.stage}</strong>{st.detail ? ` — ${st.detail}` : ''}</p>)}
+        {job.discovered_domains?.length > 0 && <p><strong>Discovered domains ({job.discovered_domains.length}):</strong> {job.discovered_domains.join(', ')}</p>}
         {job.planned_queries?.length > 0 && <p><strong>Planned queries:</strong> {job.planned_queries.join(' | ')}</p>}
       </details>}
       <button disabled={busy||checking} className="btn sun" onClick={scanAction}><RefreshCw/>Scan web</button>

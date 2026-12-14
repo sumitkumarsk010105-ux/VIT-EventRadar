@@ -29,15 +29,18 @@ EventRadar searches public websites in parallel, extracts event details and link
 
 ### TinyFish integration & Autonomous Agent Architecture
 
-The [server-side service](backend/services/tinyfish.py) uses the [official Python SDK](https://pypi.org/project/tinyfish/). When a user submits a natural-language request (for example, *"Find AI hackathons near VIT next month"*), `SearchJob` runs an explicit multi-stage research pipeline:
+The [server-side service](backend/services/tinyfish.py) uses the [official Python SDK](https://pypi.org/project/tinyfish/), governed by reusable instructions in [agent_instructions.py](backend/services/agent_instructions.py) (also exposed at `GET /api/agent/config`). Decision-making uses **adaptive rule-based orchestration** (no external LLM API key is configured). When a user submits a natural-language request (for example, *"Online AI hackathons for 2nd year students"*), `SearchJob` runs an explicit 10-stage research loop:
 
 1. **Understanding request** — A rule-based intent parser (`sources.intent`) extracts event types, date ranges, location constraints, mode, and topic keywords.
 2. **Planning searches** — Generates dynamic open-web queries and reformulations (`sources.searches`) rather than restricting discovery to a fixed list of sites.
-3. **Searching live internet** — Calls **TinySearch** (`client.search.query`) across the open web and supported platforms while immediately previewing matching SQLite cache entries.
-4. **Inspecting websites** — Calls **TinyFetch** (`client.fetch.get_contents`) to extract markdown, links, and JSON-LD metadata, navigating event listing pages and pagination.
-5. **Dynamic fallback** — Uses **TinyAgent** (`client.agent.run` with `AgentConfig(max_duration_seconds=25)` and wallet balance checks) for JavaScript-heavy pages when TinyFetch cannot extract details.
-6. **Refining search** — Automatically tries alternative queries and pagination when initial results are insufficient.
-7. **Verifying & ranking** — Extracts structured evidence (dates, venue, mode, team size, fee, registration status) without fabricating unknowns, scores against the student profile, and saves newly discovered events to SQLite.
+3. **Searching the internet** — Calls **TinySearch** (`client.search.query`) across the open web while immediately previewing matching SQLite cache entries.
+4. **Discovering websites** — Tracks unique discovered domains across search results.
+5. **Inspecting pages** — Calls **TinyFetch** (`client.fetch.get_contents`) to extract markdown, links, and JSON-LD metadata, navigating event listing pages and pagination.
+6. **Navigating dynamic websites** — Selects **TinyAgent** (`client.agent.run` with `AgentConfig(max_duration_seconds=25)` and wallet balance checks) when TinyFetch cannot extract dated evidence from dynamic/JS-heavy pages.
+7. **Refining searches** — Automatically tries alternative queries and pagination when initial results are insufficient.
+8. **Verifying registration** — Extracts structured evidence (dates, venue, mode, team size, fee, registration status) without fabricating unknowns.
+9. **Ranking results** — Scores verified events against the student profile and persists new discoveries to SQLite.
+10. **Completed** — Reports final live + cached counts, discovered domains, and elapsed time.
 
 Set `$env:RADAR_AGENT_LIMIT="0"` before starting the server to disable TinyAgent fallback. The app never submits registration forms.
 
