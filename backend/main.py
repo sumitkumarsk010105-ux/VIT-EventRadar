@@ -16,6 +16,7 @@ app = FastAPI(title="VIT EventRadar", version="0.3.0")
 checking = asyncio.Lock()
 jobs: OrderedDict[str, SearchJob] = OrderedDict()
 tasks: set[asyncio.Task] = set()
+job_tasks: dict[str, asyncio.Task] = {}
 
 
 @app.get("/api/health")
@@ -36,17 +37,28 @@ def lookup(search_id: str) -> SearchJob:
     return jobs[search_id]
 
 
+def supersede_active(reason: str, exclude_key: str | None = None, force: bool = False):
+    for active in list(jobs.values()):
+        if active.status in {"waiting", "running"}:
+            if exclude_key and active.key == exclude_key and (not force or active.request.force_refresh):
+                return active
+            active.cancel(reason)
+            t = job_tasks.pop(active.id, None)
+            if t and not t.done():
+                t.cancel()
+    return None
+
+
 @app.post("/api/searches", status_code=202)
 async def start_search(request: SearchRequest, cache_only: bool = False):
     lookup_live = bool(request.query or request.event_url) and not cache_only
     if lookup_live:
         request = request.model_copy(update={"force_refresh": True})
     job = SearchJob(request, Cache())
-    for active in jobs.values():
-        if active.status in {"waiting", "running"}:
-            if active.key == job.key and (not request.force_refresh or active.request.force_refresh):
-                return active.summary()
-            raise HTTPException(429, "Another search is running. Retry after it finishes.")
+    if not cache_only:
+        existing = supersede_active("Superseded by a newer search", job.key, request.force_refresh)
+        if existing:
+            return existing.summary()
     if lookup_live:
         job.preview()
     if not job.restore():
@@ -54,10 +66,22 @@ async def start_search(request: SearchRequest, cache_only: bool = False):
             raise HTTPException(404, "No cached results")
         task = asyncio.create_task(job.run())
         tasks.add(task)
-        task.add_done_callback(tasks.discard)
+        job_tasks[job.id] = task
+        task.add_done_callback(lambda t, jid=job.id: (tasks.discard(t), job_tasks.pop(jid, None)))
     jobs[job.id] = job
     while len(jobs) > 50:
-        jobs.popitem(last=False)
+        old_id, _ = jobs.popitem(last=False)
+        job_tasks.pop(old_id, None)
+    return job.summary()
+
+
+@app.post("/api/searches/{search_id}/cancel")
+async def cancel_search(search_id: str):
+    job = lookup(search_id)
+    job.cancel("Cancelled by user")
+    t = job_tasks.pop(search_id, None)
+    if t and not t.done():
+        t.cancel()
     return job.summary()
 
 

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { Bookmark, CalendarDays, ChevronDown, Compass, Download, Radio, Search, SlidersHorizontal, UserRound, Database, ArrowUpRight, RefreshCw, Check, ListFilter, FileText, FileJson } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Bookmark, CalendarDays, ChevronDown, Compass, Download, Radio, Search, SlidersHorizontal, UserRound, Database, ArrowUpRight, RefreshCw, Check, ListFilter, FileText, FileJson, Square } from 'lucide-react'
 import { Modal, Card, Details, Profile, Calendar, initial, types, themes, modes, cap, toggle, time, money } from './ui'
 import { exportRows } from './export'
 
@@ -10,8 +10,8 @@ const read = (name, fallback) => {
   try { return JSON.parse(localStorage.getItem('radar-'+name)) ?? fallback } catch { return fallback }
 }
 const write = (key, val) => { try {localStorage.setItem('radar-'+key,JSON.stringify(val))} catch {} }
-async function api(url, data) {
-  const r=await fetch('/api/searches'+url, data ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)} : {})
+async function api(url, data, signal) {
+  const r=await fetch('/api/searches'+url, data ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal} : {signal})
   const obj=await r.json().catch(()=>({}))
   if(!r.ok) throw new Error(r.status===404?(url.includes('cache_only')?'No saved scan for this profile. Scan the web to begin.':'Search expired. Run another scan.'):typeof obj.detail==='string'?obj.detail:obj.detail?.[0]?.msg || 'Cannot reach the discovery API. Check the backend.')
   return obj
@@ -70,36 +70,70 @@ export default function App() {
   const [checking,check]=useState(false)
   const [verificationNote,report]=useState('')
   const [notice,notify]=useState('')
+  const scanGenRef=useRef(0)
+  const abortRef=useRef(null)
   const close=()=>{setModal('');open('');notify('')}
   const reset=()=>{set(empty);setQuery('')}
   const navigate=t=>{setPage(t);reset();close()}
   const showProfile=p=>{write('profile',p);setProfile(p)}
-  const updateRows=async(id,p)=>{
-    const result=await api('/'+id+'/rank?view=all',p)
+  const updateRows=async(id,p,signal)=>{
+    const result=await api('/'+id+'/rank?view=all',p,signal)
     setRows(result.events)
     return result.events
   }
+  async function stopSearch() {
+    scanGenRef.current+=1
+    abortRef.current?.abort()
+    setBusy(false)
+    if (job?.id && ['waiting','running'].includes(job.status)) {
+      try {
+        const cancelled=await api('/'+job.id+'/cancel',{})
+        setJob(cancelled)
+      } catch {
+        setJob(prev=>prev?{...prev,status:'cancelled',stage:'Cancelled'}:prev)
+      }
+    }
+  }
   async function scan(p, cacheOnly=false, force=false) {
+    const gen=++scanGenRef.current
+    abortRef.current?.abort()
+    const controller=new AbortController()
+    abortRef.current=controller
+    const {signal}=controller
     setBusy(true);setError('');report('');close()
     try {
-      let next=await api(cacheOnly?'?cache_only=true':'',{...p,force_refresh:force})
+      let next=await api(cacheOnly?'?cache_only=true':'',{...p,force_refresh:force},signal)
+      if (gen!==scanGenRef.current) return
       setJob(next)
       if (!cacheOnly) {
         const {query:term,event_url,broaden,...student}=p
         navigate('Discover');showProfile(student);setSearchProfile(p);write('search',p)
-        if (next.local_matches) await updateRows(next.id,p)
-        else setRows([])
+        if (next.local_matches) {
+          await updateRows(next.id,p,signal)
+          if (gen!==scanGenRef.current) return
+        } else setRows([])
         if(term||event_url) set({...empty,view:'all'})
       }
       while (['waiting','running'].includes(next.status)) {
-        await new Promise(r=>setTimeout(r,1600))
-        next=await api('/'+next.id)
+        await new Promise(r=>setTimeout(r,1400))
+        if (gen!==scanGenRef.current || signal.aborted) return
+        next=await api('/'+next.id,null,signal)
+        if (gen!==scanGenRef.current) return
         setJob(next)
-        if ((next.discovered || next.live_matches) && next.status==='running') await updateRows(next.id,p)
+        if ((next.discovered || next.live_matches) && next.status==='running') {
+          await updateRows(next.id,p,signal)
+          if (gen!==scanGenRef.current) return
+        }
       }
-      await updateRows(next.id,cacheOnly?profile:p)
+      await updateRows(next.id,cacheOnly?profile:p,signal)
+      if (gen!==scanGenRef.current) return
       if (next.status==='failed') setError('Sources unavailable. Open source coverage for details.')
-    } catch(ex) {setError(ex.message)} finally {setBusy(false)}
+    } catch(ex) {
+      if (ex?.name==='AbortError' || gen!==scanGenRef.current) return
+      setError(ex.message)
+    } finally {
+      if (gen===scanGenRef.current) setBusy(false)
+    }
   }
   useEffect(()=>{scan(searchProfile,true)},[])
   async function rerank(p) {
@@ -158,9 +192,10 @@ export default function App() {
       <div className="intro">
         <h1>{heading}</h1>
         <p>Hackathons, workshops and tech events for VIT students.</p>
-        <form className="searchRow" onSubmit={e=>{e.preventDefault();if(!busy&&!checking)scanAction()}}>
+        <form className="searchRow" onSubmit={e=>{e.preventDefault();if(!checking)scanAction()}}>
           <label className="search"><Search/><input type="search" aria-label="Search results or scan by event name or HTTPS URL" placeholder="Describe an event or paste its URL" value={query} onChange={e=>setQuery(e.target.value)}/></label>
-          <button className="btn dark" disabled={busy||checking}><Radio/>{busy?'Scanning…':'Scan web'}</button>
+          <button className="btn dark" disabled={checking}><Radio/>{busy?'New scan':'Scan web'}</button>
+          {busy && <button type="button" className="btn" onClick={stopSearch}><Square size={15}/>Stop search</button>}
         </form>
       </div>
       <img className="signal" src="/signal.svg" alt=""/>

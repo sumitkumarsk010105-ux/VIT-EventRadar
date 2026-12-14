@@ -68,6 +68,7 @@ class SearchJob:
         self.directories = set()
         self.fresh_urls = set()
         self.status = "waiting"
+        self.cancelled = False
         self.started_at = now()
         self.completed_at = None
         self.provider = None
@@ -85,6 +86,19 @@ class SearchJob:
         entry = {"stage": stage, "detail": detail[:140]}
         if not self.stages or self.stages[-1] != entry:
             self.stages.append(entry)
+
+    def cancel(self, reason: str = "Cancelled by user"):
+        if self.cancelled or self.status in {"completed", "partial", "failed", "cancelled"}:
+            return
+        self.cancelled = True
+        self.status = "cancelled"
+        self.error = reason
+        self.completed_at = now()
+        self.mark("Cancelled", reason)
+        for row in self.sources.values():
+            if row.status in {"waiting", "searching", "extracting"}:
+                row.status = "cancelled"
+                row.failure_reason = reason
 
     def preview(self):
         candidates = []
@@ -159,24 +173,29 @@ class SearchJob:
             async with open_tinyfish() as service:
                 self.provider = Provider(service, self.cache, self.request.force_refresh)
                 await asyncio.gather(*(self.scan(s) for s in self.targets))
+        except asyncio.CancelledError:
+            self.cancel(self.error or "Cancelled by user")
         except Exception as exc:
             self.error = failure(exc)
             for row in self.sources.values():
-                if row.status not in ("completed", "failed"):
+                if row.status not in ("completed", "failed", "cancelled"):
                     row.fail(self.error)
         finally:
             if self.provider:
                 # Completed jobs keep counters, never the authenticated SDK client.
                 self.provider.service = None
-            self.completed_at = now()
-            failed = sum(c.status == "failed" for c in self.sources.values())
-            self.status = "failed" if failed == len(self.sources) and not self.events else (
-                "partial" if failed else "completed")
-            if self.status == "failed":
-                self.mark("Search failed", self.error or "No sources succeeded")
+            self.completed_at = self.completed_at or now()
+            if self.cancelled:
+                self.status = "cancelled"
             else:
-                self.mark("Ranking results", f"{len(deduplicate(self.events))} verified events")
-                self.mark("Completed", f"{len(deduplicate(self.events))} events ready")
+                failed = sum(c.status == "failed" for c in self.sources.values())
+                self.status = "failed" if failed == len(self.sources) and not self.events else (
+                    "partial" if failed else "completed")
+                if self.status == "failed":
+                    self.mark("Search failed", self.error or "No sources succeeded")
+                else:
+                    self.mark("Ranking results", f"{len(deduplicate(self.events))} verified events")
+                    self.mark("Completed", f"{len(deduplicate(self.events))} events ready")
         if old and self.provider:
             # Keep last-known-good pages only for failed reads. New evidence wins.
             for item in old[1].get("events", []):
@@ -232,7 +251,9 @@ class SearchJob:
                             if q not in self.planned_queries:
                                 self.planned_queries.append(q)
                     for index, (scope, query, page) in enumerate(searches):
-                        if self.request.query and (len(seen)>=20 or row.discovered or self.excluded):
+                        if self.cancelled:
+                            return
+                        if self.request.query and (len(seen)>=12 or row.discovered or self.excluded):
                             break
                         if index == 1 and row.discovered >= 5 and not self.request.broaden:
                             continue
@@ -261,7 +282,9 @@ class SearchJob:
                         if self.request.query:
                             urls.sort(key=lambda u: (bool(re.search(r"competehub|hackathonlist|allevents|knowafest", u)),
                                 not bool(re.search(r"devfolio\.co|unstop\.com|\.edu/|\.ac\.in/|\.devpost\.com|/register|gdg\.community|luma\.com", u))))
-                        urls = urls[:20-len(seen) if self.request.query else 8 if index else 10]
+                        urls = urls[:12-len(seen) if self.request.query else 8 if index else 10]
+                        if self.cancelled:
+                            return
                         if not urls:
                             row.issues.append("No new detail links for " + ", ".join(scope.domains))
                             continue
@@ -315,6 +338,8 @@ class SearchJob:
         return bool(follow)
 
     async def details(self, source, urls, row, depth=0):
+        if self.cancelled:
+            return
         metadata = {}
         if source.name in ("Luma", "Eventbrite"):
             # A calendar may contain several unrelated events. Only accept a
@@ -322,6 +347,8 @@ class SearchJob:
             async for page, stamp, hit in self.provider.pages(source, urls, row.issues, html=True):
                 metadata[page.url] = (structured_event(page.text), stamp, hit, page.final_url)
         async for page, stamp, hit in self.provider.pages(source, urls, row.issues):
+            if self.cancelled:
+                return
             raw = page.text or ""
             if BLOCKED.search(raw[:800]):
                 row.issues.append("Access restricted: " + page.url)
@@ -409,7 +436,7 @@ class SearchJob:
                 and bool(re.search(r"hackathon|workshop|competition|buildathon|register|devfolio|unstop|luma",
                                    (page.title or "") + " " + (page.text or ""), re.I)))
         )
-        if not needs_agent or len(visited)>=3:
+        if self.cancelled or not needs_agent or len(visited)>=3:
             return None
         if self.agent_limit <= 0:
             row.issues.append("JavaScript required, agent budget disabled or used: "+base)
