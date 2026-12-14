@@ -1,4 +1,8 @@
 import asyncio
+import logging
+import re
+from time import monotonic
+from collections import deque
 from collections import Counter
 from urllib.parse import urlsplit
 
@@ -11,10 +15,15 @@ from .tinyfish import TinyFishService
 def valid_url(url: str, domains: tuple[str, ...]) -> bool:
     try:
         p = urlsplit(url)
+        host = p.hostname or ""
+        if (not re.fullmatch(r"(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,63}", host)
+                or host.endswith((".local", ".internal", ".localhost", ".test", ".arpa"))
+                or p.netloc.count("@") or re.search(r"(?i)(?:token|password|secret|api_key|signature)=", p.query)):
+            return False
         return (len(url) <= 1500 and not any(c.isspace() or c == "\\" for c in url)
                 and p.scheme == "https" and not p.username and not p.password
                 and p.port in (None, 443) and bool(p.hostname)
-                and any(p.hostname == d or p.hostname.endswith("." + d) for d in domains))
+                and (not domains or any(host == d or host.endswith("." + d) for d in domains)))
     except (TypeError, ValueError):
         return False
 
@@ -27,6 +36,25 @@ def failure(exc):
     if isinstance(exc, APIConnectionError):
         return "TinyFish connection failed"
     return "Provider or data error (" + type(exc).__name__ + ")"
+
+
+# Sliding windows shared by consecutive jobs in the single-worker app.
+WINDOWS = {"search": deque(), "fetch": deque()}
+
+
+async def pace(capability, units):
+    if capability not in WINDOWS:
+        return
+    history = WINDOWS[capability]
+    limit = 28 if capability == "search" else 140
+    while True:
+        clock = monotonic()
+        while history and history[0] <= clock - 60:
+            history.popleft()
+        if len(history) + units <= limit:
+            history.extend([clock] * units)
+            return
+        await asyncio.sleep(history[0] + 60.05 - clock)
 
 
 class Provider:
@@ -50,24 +78,35 @@ class Provider:
     async def call(self, capability, method, *args, **kwargs):
         for attempt in range(2):
             try:
+                if isinstance(self.service, TinyFishService):
+                    await pace(capability, len(args[0]) if capability == "fetch" else 1)
                 async with self.limit:
                     self.calls[capability] += 1
                     if capability == "fetch":
                         self.calls["fetch_urls"] += len(args[0])
-                    return await method(*args, **kwargs)
+                    label = {"search":"TinySearch", "fetch":"TinyFetch"}.get(capability, "TinyAgent")
+                    log = logging.getLogger("uvicorn.error")
+                    log.info("%s request started (attempt %d)", label, attempt + 1)
+                    result = await method(*args, **kwargs)
+                    log.info("%s response received (%d results)", label, len(getattr(result, "results", []) or []))
+                    return result
             except (APIConnectionError, APIStatusError) as error:
                 if (attempt or capability == "agent" or
                         getattr(error, "status_code", 503) not in {502, 503, 504}):
                     raise
                 await asyncio.sleep(1)
 
-    async def search(self, source, query):
+    async def search(self, source, query, page=0):
         key = "|".join((*source.domains, query))
+        if page:
+            key += f"|page={page}"
         hit = self.cached("search", key)
         if hit:
             self.hits["search"] += 1
             return SearchQueryResponse.model_validate(hit[1]).results
-        result = await self.call("search", self.service.search, query, domains=source.domains)
+        logging.getLogger("uvicorn.error").info("TinySearch scope=%s page=%d", "restricted" if source.domains else "open-web", page)
+        result = await self.call("search", self.service.search, query, domains=source.domains,
+                                 **({"page": page} if page else {}))
         self.cache.put("search", key, result.model_dump(mode="json"))
         return result.results
 

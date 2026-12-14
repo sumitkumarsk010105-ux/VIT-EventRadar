@@ -28,6 +28,10 @@ SourceURL = Annotated[str, AfterValidator(original_url)]
 
 class SearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400,
+                                              pattern=r"^[^\x00-\x1f\x7f]+$")] | None = None
+    event_url: SourceURL | None = None
+    broaden: bool = False
     institution: Text = "VIT Vellore"
     year: int | None = Field(None, strict=True, ge=1, le=6)
     team_size: int | None = Field(None, strict=True, ge=1, le=100)
@@ -43,6 +47,10 @@ class SearchRequest(BaseModel):
 
     @model_validator(mode="after")
     def valid_window(self) -> Self:
+        if self.event_url:
+            from .services.provider import valid_url
+            if not valid_url(self.event_url, ()) or self.query:
+                raise ValueError("Use either an event name or one public HTTPS event URL.")
         if self.start_date < today() or self.end_date < self.start_date:
             raise ValueError("Use an upcoming date range in IST, with end on or after start.")
         if (self.end_date - self.start_date).days > 366:
@@ -104,6 +112,7 @@ class Verification(BaseModel):
 
 
 class RankedEvent(Event):
+    ongoing: bool = False
     eligibility_status: Eligibility
     eligibility_reason: str
     eligibility_evidence: list[str]

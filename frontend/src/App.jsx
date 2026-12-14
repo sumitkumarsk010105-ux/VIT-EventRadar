@@ -13,7 +13,7 @@ const write = (key, val) => { try {localStorage.setItem('radar-'+key,JSON.string
 async function api(url, data) {
   const r=await fetch('/api/searches'+url, data ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)} : {})
   const obj=await r.json().catch(()=>({}))
-  if(!r.ok) throw new Error(r.status===404?'No cached search found. Scan the web for a new search.':typeof obj.detail==='string'?obj.detail:obj.detail?.[0]?.msg || 'Cannot reach the discovery API. Check the backend.')
+  if(!r.ok) throw new Error(r.status===404?(url.includes('cache_only')?'No saved scan for this profile. Scan the web to begin.':'Search expired. Run another scan.'):typeof obj.detail==='string'?obj.detail:obj.detail?.[0]?.msg || 'Cannot reach the discovery API. Check the backend.')
   return obj
 }
 
@@ -41,7 +41,7 @@ function filterRows(rows,f,query,sort) {
   return rows.filter(e=>{
     const text=[e.name,e.organizer,e.source,e.venue,e.region,e.mode,e.description,e.event_type,...e.themes,...e.technologies].join(' ').toLowerCase()
     return text.includes(query.trim().toLowerCase()) &&
-      (f.view==='all'||e.recommended===(f.view==='recommended')) &&
+      (f.view==='all'||(f.view==='ongoing'?e.ongoing && e.recommended:f.view==='recommended'?e.recommended&&!e.ongoing:!e.recommended)) &&
       (!f.types.length || f.types.includes(e.event_type)) &&
       (!f.modes.length || f.modes.includes(e.mode)) &&
       (!f.interests.length || f.interests.some(t=>e.themes.includes(t))) &&
@@ -49,7 +49,7 @@ function filterRows(rows,f,query,sort) {
       (!f.location || [e.venue,e.region].join(' ').toLowerCase().includes(f.location.toLowerCase())) &&
       (!f.eligibility || e.eligibility_status===f.eligibility) &&
       (!f.fee || (f.fee==='free'?money(e)==='Free':money(e)!=='Free' && !!money(e))) &&
-      (!f.From || e.start_date>=f.From) && (!f.Until || e.start_date<=f.Until)
+      (!f.From || (e.end_date||e.start_date)>=f.From) && (!f.Until || e.start_date<=f.Until)
   }).sort((a,b)=>sort==='soon'?a.start_date.localeCompare(b.start_date):sort==='close'?(a.registration_deadline||'z').localeCompare(b.registration_deadline||'z'):b.score-a.score)
 }
 
@@ -85,17 +85,20 @@ export default function App() {
       let next=await api(cacheOnly?'?cache_only=true':'',{...p,force_refresh:force})
       setJob(next)
       if (!cacheOnly) {
-        navigate('Discover');showProfile(p);setSearchProfile(p);write('search',p);setRows([])
-        if (force) setQuery(query)
+        const {query:term,event_url,broaden,...student}=p
+        navigate('Discover');showProfile(student);setSearchProfile(p);write('search',p)
+        if (next.local_matches) await updateRows(next.id,p)
+        else setRows([])
+        if(term||event_url) set({...empty,view:'all'})
       }
       while (['waiting','running'].includes(next.status)) {
         await new Promise(r=>setTimeout(r,1600))
         next=await api('/'+next.id)
         setJob(next)
-        if (next.discovered && next.status==='running') await updateRows(next.id,p)
+        if ((next.discovered || next.live_matches) && next.status==='running') await updateRows(next.id,p)
       }
       await updateRows(next.id,cacheOnly?profile:p)
-      if (next.status==='failed') setError('Search failed. Open Sources for details.')
+      if (next.status==='failed') setError('Sources unavailable. Open source coverage for details.')
     } catch(ex) {setError(ex.message)} finally {setBusy(false)}
   }
   useEffect(()=>{scan(searchProfile,true)},[])
@@ -111,7 +114,8 @@ export default function App() {
       const result=await updateRows(job.id,profile)
       const changed=result.find(e=>e.id===active)
       if(saved.some(e=>e.id===active)) storeSaved(saved.map(e=>e.id===active?changed:e))
-      notify('TinyFetch checked '+out.calls.fetch_urls+' URL(s). Registration '+out.results[active].status+'.')
+      const state=out.results[active]
+      notify((state.status==='unverified'?'Verification inconclusive. ':'Registration '+state.status+'. ')+state.reason)
     } catch(ex) {notify(ex.message)} finally {check(false)}
   }
   async function checkList() {
@@ -129,7 +133,7 @@ export default function App() {
   }
   const storeSaved=list=>{write('saved',list);setSaved(list)}
   const bookmark=e=>storeSaved(saved.some(s=>s.id===e.id)?saved.filter(s=>s.id!==e.id):[...saved,e])
-  const bookmarkRows=saved.map(e=>rows.find(x=>x.id===e.id)||{...e,registration_status:'unverified',registration:{...e.registration,status:'unverified',reason:'Saved snapshot from an earlier search.'}})
+  const bookmarkRows=saved.map(e=>rows.find(x=>x.id===e.id)||{...e,cached:true,registration_status:'unverified',registration:{...e.registration,status:'unverified',reason:'Saved snapshot from an earlier search.'}})
   const selected=rows.find(e=>e.id===active) || bookmarkRows.find(e=>e.id===active)
   const visible=filterRows(page==='Saved'?bookmarkRows:rows,f,query,sort)
   const sources=Object.values(job?.sources||{})
@@ -137,7 +141,11 @@ export default function App() {
   const fields={f,set,reset}
   const heading=page==='Calendar'?'Event calendar':page==='Saved'?'Saved events':'Discover events'
   const sheet=title=>({title,close})
-  const scanAction=()=>scan(profile,false,true)
+  const scanAction=()=>{
+    const term=query.trim()
+    scan({...profile,...(/^https?:/i.test(term)?{event_url:term}:term?{query:term}:{})},false,true)
+  }
+  const failed=sources.filter(s=>s.status==='failed').length
   const pick=(key,value)=>set({...f,[key]:value,view:['closed','cancelled','Not Eligible'].includes(value)?'all':f.view})
   return <>
     <header className="top"><div className="shell between">
@@ -150,10 +158,10 @@ export default function App() {
       <div className="intro">
         <h1>{heading}</h1>
         <p>Hackathons, workshops and tech events for VIT students.</p>
-        <div className="searchRow">
-          <label className="search"><Search/><input type="search" aria-label="Search results" placeholder="Search events, topics or organizers..." value={query} onChange={e=>setQuery(e.target.value)}/></label>
-          <button className="btn dark" onClick={scanAction} disabled={busy||checking}><Radio/>{busy?'Scanning…':'Scan web'}</button>
-        </div>
+        <form className="searchRow" onSubmit={e=>{e.preventDefault();if(!busy&&!checking)scanAction()}}>
+          <label className="search"><Search/><input type="search" aria-label="Search results or scan by event name or HTTPS URL" placeholder="Describe an event or paste its URL" value={query} onChange={e=>setQuery(e.target.value)}/></label>
+          <button className="btn dark" disabled={busy||checking}><Radio/>{busy?'Scanning…':'Scan web'}</button>
+        </form>
       </div>
       <img className="signal" src="/signal.svg" alt=""/>
     </div></section>
@@ -161,10 +169,17 @@ export default function App() {
       <div className="info between">
         <button className="row" onClick={()=>setModal('profile')} disabled={busy}><UserRound size={16}/>{profile.institution} · Year {profile.year||'any'} · Team of {profile.team_size||'any'} <ChevronDown size={15}/></button>
         <button className="row" onClick={()=>setModal('sources')}><Database size={16}/>
-          {busy?'Scanning '+completed+'/6':job?.cached?'Cached results':job?.status==='completed'?'Search completed':'Source coverage'}
-          {job && !busy && ' · '+completed+'/6 sources'}<ArrowUpRight size={16}/></button>
+          {busy?'Checked '+(completed+failed)+'/'+sources.length+' · '+(job?.distinct||0)+' found':job?.cached?'Cached results':'Source coverage'}
+          {job && !busy && ' · '+completed+'/'+sources.length+' sources'+(failed?' · '+failed+' unavailable':'')}<ArrowUpRight size={16}/></button>
       </div>
       {error && <div className="alert" role="alert">{error}</div>}
+      {page!=='Saved' && job && !job.cached && job.new_events!=null &&
+        <div className="alert" role="status">
+          <strong>{job.request.query || 'Event link'}</strong> · {job.local_matches} local matches · {job.live_matches} live web matches · {job.new_events} newly discovered
+          {busy && (job.calls.fetch ? ' · Reading event pages…' : ' · Searching the web…')}
+          {!busy && !job.live_matches && job.status==='completed' && (sources.some(s=>s.undated?.length||s.issues.length) ? ' · Some pages could not be verified. No fresh match confirmed.' : ' · No upcoming matches on the pages checked.')}
+        </div>}
+      {!busy && (searchProfile.query||searchProfile.event_url||searchProfile.broaden) && <button className="btn" onClick={()=>scan(profile)}>Back to profile results</button>}
       {verificationNote && <div className="alert between" role="status">{verificationNote}<button onClick={()=>report('')}>Dismiss</button></div>}
       {busy && sources.length>0 && <div className="progress" aria-live="polite">{sources.map(s=><span key={s.source}>{s.source} · {s.status}</span>)}</div>}
       <div className="layout">
@@ -173,7 +188,7 @@ export default function App() {
           <div className="between toolbar">
             <div className="row title"><h2>{visible.length} {visible.length===1?'event':'events'}</h2>
               <select aria-label="Event visibility" value={f.view} onChange={e=>pick('view',e.target.value)}>
-                <option value="recommended">Recommended</option><option value="all">All results</option><option value="excluded">Excluded</option></select>
+                <option value="recommended">Recommended</option><option value="ongoing">Ongoing · open</option><option value="all">All results</option><option value="excluded">Excluded</option></select>
             </div>
             <div className="row actions">
               <button className="btn mobileFilters" onClick={()=>setModal('filters')}><SlidersHorizontal/> Filters</button>
@@ -182,9 +197,10 @@ export default function App() {
               <button className="btn sun" disabled={!visible.length} onClick={()=>setModal('export')}><Download/> Export</button>
             </div>
           </div>
-          {!visible.length ? <div className="panel empty"><Radio size={44}/><h2>{busy?'Checking sources…':page==='Saved'&&!saved.length?'No saved events yet':'No matching events'}</h2>
+          {!visible.length ? <div className="panel empty"><Radio size={44}/><h2>{busy?'Checking sources…':query.trim()?'Press Enter to search the web':page==='Saved'&&!saved.length?'No saved events yet':job?.status==='failed'?'Live search unavailable':'No matches in this view'}</h2>
             <p>{busy?'Results appear as sources finish.':!job?'Run a web scan or choose a student profile to start.':page==='Saved'&&!saved.length?'Use the bookmark on an event to save it here.':'Try changing the filters or search a different profile.'}</p>
-            {!busy && <button className="btn sun" onClick={()=>!job?scanAction():navigate('Discover')}>{job?'Back to discovery':'Scan web'}</button>}</div> :
+            {!busy && <><button className="btn sun" onClick={()=>query.trim()||!job?scanAction():scan({...profile,broaden:true})}>{query.trim()||!job?'Scan web':'Search more sources'}</button>
+            {!!rows.length && <button className="btn" onClick={()=>{navigate('Discover');set({...empty,view:'all'})}}>Show all results</button>}</>}</div> :
           page==='Calendar'?<Calendar events={visible} open={open}/>:<div className="cards">{visible.map(e=>
             <Card key={e.id} e={e} open={()=>open(e.id)} saved={saved.some(x=>x.id===e.id)} save={()=>bookmark(e)}/>)}</div>}
         </section>
@@ -198,6 +214,7 @@ export default function App() {
       {sources.map(s=><details key={s.source}><summary>{s.source} · {s.status} · {s.discovered} matches</summary>
         <p>{s.pages} pages read · {s.cached_pages} cached</p>
         <p>{s.failure_reason}</p>{s.issues.map((x,i)=><p key={i}>{x}</p>)}
+        {s.undated?.map(url=><p key={url}><a href={url} target="_blank" rel="noopener noreferrer">Unverified date or details · {new URL(url).hostname} ↗</a></p>)}
         {Object.entries(s.excluded).map(([k,v])=><p key={k}>{k.replaceAll('_',' ')} · {v}</p>)}</details>)}
       {job && <p className="note">This search used {job.calls.search} TinySearch, {job.calls.fetch} TinyFetch and {job.calls.agent} TinyAgent calls. Source counts are before deduplication.</p>}
       <button disabled={busy||checking} className="btn sun" onClick={scanAction}><RefreshCw/>Scan web</button>

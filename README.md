@@ -10,9 +10,9 @@ Students have to check multiple platforms, club announcements and college websit
 
 ## How it works
 
-EventRadar searches six sources in parallel, extracts details from public pages and links each recommendation to its evidence. Students can inspect a score, change their profile and compare the same events again without running another search.
+EventRadar searches public websites in parallel, extracts event details and links each recommendation to its evidence. Students can inspect a score, change their profile and compare the same events again without running another search.
 
-- **Discover** events on Devfolio, Unstop, Luma, VIT and campus communities, GDG, and IIT Madras. Each source reports its progress and failures.
+- **Discover** events on Devfolio, Unstop, Luma, Devpost, HackerEarth, GDG, MLH, Eventbrite, VIT, IITs, NITs and the broader web. Each source reports its progress and failures.
 - **Check eligibility** against published campus, year and team rules. Each result includes a reason and the available source text.
 - **Verify registration** on a single event or a shortlist. Inaccessible forms stay unverified.
 - **Filter and sort** by topics, type, dates, mode, location, fee, eligibility, registration, score or deadline.
@@ -29,7 +29,9 @@ EventRadar searches six sources in parallel, extracts details from public pages 
 
 ### TinyFish integration
 
-The [server-side service](backend/services/tinyfish.py) uses the [official Python SDK](https://pypi.org/project/tinyfish/). TinySearch discovers candidate URLs restricted to source domains. TinyFetch reads public event pages, Luma date metadata and registration pages. Search snippets alone never establish event details. TinyAgent is an optional fallback for JavaScript-only pages. It is disabled by default and is never used to sign in, bypass access restrictions or submit forms.
+The [server-side service](backend/services/tinyfish.py) uses the [official Python SDK](https://pypi.org/project/tinyfish/). Type a name or topic and press **Enter** to see local matches while TinySearch searches the open web. Paste a public HTTPS event link to check that page directly. TinyFetch reads event pages, structured metadata and registration pages. Search snippets alone never establish event details.
+
+Local text searches allow one budget-checked TinyAgent fallback by default for dynamic pages or listings. Set `$env:RADAR_AGENT_LIMIT="0"` before starting the server to disable it. The app never submits registration forms.
 
 The default search window starts today in India and ends 60 days later. A preliminary deduplication step combines normalized titles and start dates while preserving source links. A failed source does not discard results from the others.
 
@@ -101,7 +103,7 @@ Set-Location frontend
 npm.cmd run build
 ```
 
-Optional integration commands from the root are `python -m backend.check_tinyfish` for one search and `python -m backend.check_discovery` for a six-source check. Use the virtual environment's Python. Live requests may consume provider allowances.
+Optional integration commands from the root are `python -m backend.check_tinyfish` for one search and `python -m backend.check_discovery` for a multi-source check. Use the virtual environment's Python. Live requests may consume provider allowances.
 
 ## Known limitations
 

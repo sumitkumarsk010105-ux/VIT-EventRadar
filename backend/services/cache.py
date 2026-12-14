@@ -2,7 +2,7 @@ import json
 import os
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 from backend.config import ROOT
 
@@ -34,6 +34,19 @@ class Cache:
             except (ValueError, TypeError):
                 pass
         return None
+
+    def recent_events(self):
+        """Reuse extracted public events across profiles, never raw search snippets."""
+        cutoff = (now() - timedelta(seconds=self.ttl)).isoformat()
+        with closing(sqlite3.connect(self.path)) as db:
+            for (payload,) in db.execute(
+                    "SELECT payload FROM cache WHERE kind='request' AND retrieved>=?", (cutoff,)):
+                try:
+                    data = json.loads(payload)
+                    for group in ("events", "excluded"):
+                        yield from data.get(group, [])
+                except (ValueError, TypeError, AttributeError):
+                    continue
 
     def put(self, kind, key, data, stamp=None):
         stamp = stamp or now()

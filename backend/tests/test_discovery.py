@@ -175,14 +175,43 @@ class OfflinePipeline(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row.discovered, 1)
         self.assertEqual(len(row.issues), 2)
 
+    async def test_live_query_previews_cache_and_fetches_new_domain(self):
+        @asynccontextmanager
+        async def offline():
+            yield self.service
+
+        known = extract(SOURCES[0], page(), now(), False)
+        self.cache.put("request", "other-profile", {"events":[known.model_dump(mode="json")]})
+        url = "https://unlisted.example.org/spring"
+        response = search_result()
+        response.results[0].url = url
+        self.service.search.return_value = response
+        self.service.fetch.return_value = FetchResponse(
+            results=[page(BODY.replace("Unit test", "Spring"), url)], errors=[])
+        with patch("backend.main.Cache", return_value=self.cache), patch("backend.services.discovery.open_tinyfish", offline):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as c:
+                for count in (1, 2):
+                    result = (await c.post("/api/searches", json={"query":"hackathon"})).json()
+                    self.assertEqual(result["local_matches"], count)
+                    await asyncio.gather(*tasks)
+                    job = jobs.pop(result["id"])
+                    self.assertEqual(job.summary()["new_events"], 2-count)
+                    self.assertEqual(sorted(e.cached for e in job.results()), [False, True])
+                    self.assertEqual(self.service.search.await_count, count)
+                    self.assertEqual(self.service.search.await_args.kwargs["domains"], ())
+                    self.assertEqual(self.service.fetch.await_count, count)
+
     async def test_api_progress_cache_refresh(self):
         @asynccontextmanager
         async def offline():
             yield self.service
 
-        async def search(query, *, domains):
-            domain = domains[0]
-            path = {"unstop.com": "/hackathons/test", "gdg.community.dev": "/events/details/test"}.get(domain, "/test")
+        async def search(query, *, domains, page=0):
+            domain = domains[0] if domains else "events.example.org"
+            if domain == "devpost.com":
+                domain = "test.devpost.com"
+            path = {"unstop.com": "/hackathons/test", "gdg.community.dev": "/events/details/test",
+                    "eventbrite.com": "/e/test"}.get(domain, "/test")
             result = search_result()
             result.results[0].url = URL if domain == "devfolio.co" else f"https://{domain}{path}"
             return result
@@ -202,7 +231,7 @@ class OfflinePipeline(unittest.IsolatedAsyncioTestCase):
                 await asyncio.gather(*tasks)
                 self.assertEqual((await c.get(route)).json()["status"], "completed")
                 self.assertIsNone(jobs[first["id"]].provider.service)
-                self.assertEqual(len((await c.get(route + "/sources")).json()), 6)
+                self.assertEqual(len((await c.get(route + "/sources")).json()), len(SOURCES))
                 self.assertEqual(len((await c.get(route + "/events")).json()["events"]), 1)
                 second = (await c.post("/api/searches", json={})).json()
                 self.assertTrue(second["cached"])

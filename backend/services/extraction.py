@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from tinyfish import FetchResult
 
 from backend.models import Event, SearchRequest, today
-from .dates import iso_day, schedule
+from .dates import iso_day, schedule, parse_range
 from .provider import valid_url
 from .sources import Source
 
@@ -48,6 +48,7 @@ def clean(s):
 
 
 def identity(name, start):
+    name = re.split(r":\s+\d+[- ]Hour\b",name,flags=re.I)[0]
     normalized = re.sub(r"[\W_]+", "", name.casefold())
     return hashlib.sha256(f"{normalized}:{start}".encode()).hexdigest()[:24]
 
@@ -57,7 +58,7 @@ def classify(name, url, body):
         for kind, pattern in (("hackathon", r"hackathon|buildathon|hackfest|hackfiesta"),
                               ("conference", r"conference|devfest|summit"),
                               ("workshop", r"workshop|hands.on|bootcamp"),
-                              ("competition", r"competition|contest|challenge|quiz|coding battle")):
+                              ("competition", r"competition|contest|challenge|quiz|coding battle|ideathon|datathon|codefest|codeathon|programming olympiad")):
             if m := re.search(pattern, text, re.I):
                 return kind, m.group()
     if m := re.search(r"meetup|seminar|technical|training program|developer|hack day|webinar|symposium", name + " " + body[:500], re.I):
@@ -77,6 +78,11 @@ def extract(source: Source, page: FetchResult, stamp: datetime, cached: bool, me
         return None
     body = "\n".join(lines)
     data, proof = schedule(lines)
+    if page.title and not re.search("registration|deadline|submission",page.title,re.I):
+        start, end = parse_range(page.title)
+        if start and end and data.get("start_date",start)==start and not data.get("end_date"):
+            data.update(start_date=start,end_date=end)
+            proof.update(start_date=page.title[:500],end_date=page.title[:500])
     meta = meta or {}
     if meta and iso_day(meta.get("startDate")):
         for field, key in (("start_date", "startDate"), ("end_date", "endDate")):
@@ -95,6 +101,7 @@ def extract(source: Source, page: FetchResult, stamp: datetime, cached: bool, me
         name = clean(meta["name"])
     if not 3 <= len(name) <= 240 or name.lower() in {"events", "home", "news", "news & events"}:
         return None
+    name = re.split(r"\s+-\s+CompeteHub\b", name, flags=re.I)[0]
     proof["name"] = name
 
     def put(field, value, evidence=None):
@@ -149,6 +156,8 @@ def extract(source: Source, page: FetchResult, stamp: datetime, cached: bool, me
                          "in person":"offline"}.get(value, value), m[0])
     if m := re.search(r"\b(hybrid|offline|online) (?:hackathon|workshop|conference)\b", body, re.I):
         put("mode", m[1].lower(), m[0])
+    if re.search(r"\bvirtual\b.{0,35}\bhackathon\b",body,re.I) and not data.get("mode"):
+        put("mode","online",re.search(r"\bvirtual\b.{0,35}\bhackathon\b",body,re.I)[0])
     if "Virtual Asynchronous" in body and "In-Person" in body:
         put("mode", "hybrid", "Virtual Asynchronous / In-Person")
     if re.search(r"online (?:round|preliminary)", body, re.I) and re.search(r"offline (?:round|grand finale)", body, re.I):
@@ -220,16 +229,17 @@ def extract(source: Source, page: FetchResult, stamp: datetime, cached: bool, me
 
 
 def exclusion(event: Event, request: SearchRequest, body=""):
-    if not request.start_date <= event.start_date <= request.end_date:
+    if ((event.end_date or event.start_date) < max(today(),request.start_date)
+            or event.start_date > request.end_date):
         return "outside_window"
-    if event.registration_status == "closed" or (event.registration_deadline and event.registration_deadline < today()):
+    if event.registration_status in {"closed", "cancelled"} or (event.registration_deadline and event.registration_deadline < today()):
         return "registration_closed"
     if request.team_size and ((event.min_team_size and request.team_size < event.min_team_size)
                               or (event.max_team_size and request.team_size > event.max_team_size)):
         return "team_size"
     if request.event_types and event.event_type not in request.event_types:
         return "event_type"
-    if (not request.preferred_location and "country_reference" in event.evidence
+    if (not request.query and not request.event_url and not request.preferred_location and "country_reference" in event.evidence
             and event.mode not in ("online", "hybrid") and (event.region or event.venue)):
         return "international_venue_without_remote_option"
     if request.interests or request.custom_interests:
@@ -253,10 +263,10 @@ def exclusion(event: Event, request: SearchRequest, body=""):
 
 def deduplicate(events):
     merged = {}
-    for event in sorted(events, key=lambda e: (e.start_date, e.name, e.source)):
+    for event in sorted(events, key=lambda e: (e.retrieved_at, not e.cached), reverse=True):
         if event.id not in merged:
             merged[event.id] = event.model_copy(deep=True)
         else:
             prior = merged[event.id]
             prior.source_urls = list(dict.fromkeys(prior.source_urls + event.source_urls))
-    return list(merged.values())
+    return sorted(merged.values(), key=lambda e:(e.start_date,e.name))

@@ -61,7 +61,7 @@ fieldset{min-width:0}
 .filters fieldset,.fields{padding:19px 20px;display:grid;gap:12px}
 .filters fieldset:not(:last-child),.fields{border-bottom:var(--line)}
 legend,.fields label,.profile label{font-weight:900;font-size:16px;line-height:1.3}
-legend{float:left;width:100%}
+.filters legend{float:left;width:100%}
 .check{align-items:center;display:flex;gap:10px;cursor:pointer;font-size:15px;font-weight:600;position:relative}
 .check input{opacity:0;position:absolute}
 .check span{height:18px;width:18px;display:grid;place-items:center;border:var(--line);border-radius:4px}
@@ -70,10 +70,10 @@ legend{float:left;width:100%}
 .check input:checked+span{background:var(--sun)}
 .check input:checked+span svg{visibility:visible}
 .fields input,.fields select,.profile input,.profile select{border:var(--line);border-radius:6px;font-weight:500;margin-top:6px;display:block;width:100%;font-size:15px;padding:10px;background:white;min-width:0}
-.toolbar{gap:16px;min-height:46px;margin:0 1px 22px 0}
+.toolbar{gap:16px;min-height:46px;margin:0 1px 22px 0;flex-wrap:wrap}
 .title{gap:16px}
 .title select{font-size:14px;font-weight:700;padding:5px 3px;border-bottom:var(--line)}
-.actions{gap:14px}
+.actions{gap:14px;flex-wrap:wrap}
 .sort{padding:0 10px 0 14px}
 .sort select{height:39px;min-width:108px}
 .mobileFilters{display:none}
@@ -83,7 +83,9 @@ legend{float:left;width:100%}
 .tag{font-size:13px;padding:4px 9px;border:var(--line);background:var(--sage);font-weight:900;gap:6px;border-radius:5px}
 .tag.hackathon,.tag.competition{background:var(--sun)}
 .tag.workshop{color:white;background:var(--ink)}
-.source{color:#535e56;font-weight:700;font-size:14px}
+.card>.between>.row{min-width:0;flex-wrap:wrap;gap:6px 10px}
+.source{color:#535e56;font-weight:700;font-size:14px;flex:1 0 95px;overflow-wrap:anywhere}
+.save,.tag,.score{flex-shrink:0}
 .save{padding:4px}
 .save:hover svg{fill:var(--sun)}
 .card h3{font-size:clamp(25px,2vw,31px);margin:17px 0 14px;letter-spacing:-.03em}
@@ -93,7 +95,7 @@ legend{float:left;width:100%}
 .meta span{gap:9px;min-width:0;overflow-wrap:anywhere;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .meta svg{width:17px;height:17px;display:inline;margin:0 9px 2px 0}
 .topics{flex-wrap:wrap;gap:6px;margin:17px 0 20px}
-.topics span{font-size:12px;font-weight:700;background:#eef2ef;border-radius:4px;padding:4px 8px}
+.topics span{font-size:12px;font-weight:700;background:#eef2ef;border-radius:4px;padding:4px 8px;overflow-wrap:anywhere}
 .card footer{border-top:var(--line);padding:12px 21px;margin:auto -22px 0}
 .status{font-size:14px;gap:6px;font-weight:700}
 .status.open{color:#1d5c3c}
@@ -105,14 +107,17 @@ legend{float:left;width:100%}
 .alert,.progress{padding:15px;margin-bottom:20px;background:#fff5d2;border:var(--line);border-radius:6px}
 .progress{display:flex;gap:16px;flex-wrap:wrap;font-size:14px;font-weight:bold}
 .empty{display:flex;flex-direction:column;align-items:center;text-align:center;gap:16px;padding:44px 18px}
-dialog{width:min(620px,94vw);max-height:90dvh;margin:auto;overscroll-behavior:contain;border:var(--line);border-radius:12px;box-shadow:7px 7px #000;color:var(--ink)}
+dialog{width:min(620px,calc(100% - 32px));max-height:90dvh;margin:auto;overflow:auto;overscroll-behavior:contain;border:var(--line);border-radius:12px;box-shadow:7px 7px #000;color:var(--ink)}
 dialog::backdrop{background:rgb(23 30 25/.55)}
 body:has(dialog[open]){overflow:hidden}
-dialog header{position:sticky;top:0;background:var(--sun);padding:18px 24px;border-bottom:var(--line);z-index:2}
+dialog>div>header{position:sticky;top:0;background:var(--sun);padding:18px 24px;border-bottom:var(--line);z-index:2}
 dialog h2{font-size:27px}
+.modalBody,.profile,.fields{grid-template-columns:minmax(0,1fr)}
 .modalBody,.profile{display:grid;gap:17px}
-.modalBody{padding:24px;overflow-wrap:anywhere}
-.modalBody>*{min-width:0}
+.modalBody{padding:24px}
+.modalBody>*,.profile>*,.two>*,.fields>*{min-width:0}
+.modalBody :is(details,blockquote,.eventTitle,.detailsGrid),.agenda button,.alert{overflow-wrap:anywhere}
+.modalBody .btn{max-width:100%}
 .modalBody .kicker,.detailsGrid small{text-transform:uppercase;font-size:12px;font-weight:900;letter-spacing:.06em}
 .eventTitle{font-size:34px}
 .detailsGrid,.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px}
@@ -124,7 +129,7 @@ blockquote{white-space:pre-wrap;border-left:4px solid var(--sage);padding-left:1
 details p{margin:9px 0}
 details a{text-decoration:underline}
 summary{font-weight:900}
-.option{font-size:14px;padding:6px 11px;min-height:34px;box-shadow:2px 2px #000}
+.option{flex:none;white-space:nowrap;font-size:14px;padding:6px 11px;min-height:34px;box-shadow:2px 2px #000}
 .profile legend{margin-bottom:10px}
 .apply{position:sticky;bottom:14px;justify-self:center}
 .calendar{overflow:hidden}
@@ -183,6 +188,12 @@ h1{font-size:clamp(33px,7.8vw,46px);max-width:67%}
 .profile input,.profile select{padding:9px 5px;font-size:14px}
 }
 @media(max-width:455px){
+dialog>div>header{padding:15px 17px}
+dialog h2,.calendar h2{font-size:23px}
+.profile .row{gap:9px}
+.profile .btn{flex:1 1 auto;padding-inline:9px}
+.detailsGrid{grid-template-columns:1fr;gap:10px}
+nav{gap:6px;justify-content:space-between}
 .signal{width:43%;right:-4%;top:13%}
 .brand{font-size:21px;gap:6px}.user svg:last-child{display:none}
 nav button{font-size:14px;gap:5px}

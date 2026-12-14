@@ -38,7 +38,7 @@ export function Card({e, open, saved, save}) {
   const Type = icons[types.indexOf(e.event_type)] || Cpu
   return <article className="card panel">
     <div className="between"><div className="row">
-      <span className={'tag '+e.event_type}><Type size={16}/>{cap(e.event_type)}</span><span className="source">{e.source}</span>
+      <span className={'tag '+e.event_type}><Type size={16}/>{cap(e.event_type)}</span><span className="source">{e.source} · {e.cached?'Local cache':'Live web'}</span>
     </div><button className="save" aria-label={saved?'Remove bookmark':'Bookmark event'} aria-pressed={saved} onClick={save}><Bookmark fill={saved?'#ffe17c':'none'} size={22}/></button></div>
     <h3><button title={e.name} onClick={open}>{e.name}</button></h3>
     <div className="meta"><span><CalendarDays/>{dateRange(e)}</span>
@@ -95,7 +95,7 @@ export function Profile({profile,onSearch,onRank,canRank}) {
       <label>Location<input placeholder="Anywhere" {...bind('preferred_location')}/></label></div>
     <div className="two"><label>From<input type="date" {...bind('start_date')}/></label>
       <label>Until<input type="date" {...bind('end_date')}/></label></div>
-    <p className="note">Leave dates blank for the next 60 days. Re-rank uses the current events. Search scans all six sources with your profile.</p>
+    <p className="note">Leave dates blank for the next 60 days. Re-rank uses current events. Search checks platforms, campuses and the wider web.</p>
     <div className="row wrap">{canRank && <button className="btn" value="rank">Re-rank results</button>}
       <button className="btn sun" value="search"><Radio/>Search events</button></div>
   </form>

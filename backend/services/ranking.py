@@ -1,6 +1,6 @@
 import re
 
-from backend.models import RankedEvent
+from backend.models import RankedEvent, today
 from .eligibility import assess, restrictions
 from .verification import evaluate, previous
 
@@ -48,11 +48,13 @@ def rank(event, profile, cache):
     cost = 3 if fee(event) == "free" else 0
     effort = 2 if event.mode == "online" else 0
     add("prize_effort", prize + cost + effort, f"Published prize {prize}/5, free entry {cost}/3, remote participation {effort}/2.")
-    recommended = eligibility != "Not Eligible" and reg.status not in ("closed", "cancelled")
+    ongoing = event.start_date < today() <= (event.end_date or event.start_date)
+    recommended = (eligibility != "Not Eligible" and reg.status not in ("closed", "cancelled")
+                   and (not ongoing or reg.status == "open"))
     return RankedEvent(**event.model_dump(exclude={"registration_status"}), registration_status=reg.status,
         eligibility_status=eligibility, eligibility_reason=reason, eligibility_evidence=evidence,
         registration=reg, points=points, explanation=explanation, score=sum(points.values()),
-        recommended=recommended)
+        recommended=recommended, ongoing=ongoing)
 
 
 def matches(e, f):
@@ -63,5 +65,5 @@ def matches(e, f):
             (f.registration, e.registration_status), (f.mode, e.mode), (f.fee, fee(e))))
         and (not f.interests or bool(set(f.interests) & set(e.themes)))
         and (not f.location or f.location.lower() in f"{e.venue or ''} {e.region or ''}".lower())
-        and (not f.start_date or e.start_date >= f.start_date)
+        and (not f.start_date or (e.end_date or e.start_date) >= f.start_date)
         and (not f.end_date or e.start_date <= f.end_date))

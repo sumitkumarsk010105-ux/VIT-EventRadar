@@ -9,6 +9,7 @@ import httpx
 from backend.config import tinyfish_key
 from backend.main import app
 from backend.services.cache import Cache
+from backend.services.sources import SOURCES
 
 PROFILE = {"institution": "VIT Vellore", "year": 2, "team_size": 2,
            "interests": ["AI/ML", "Web Development"], "mode": "all"}
@@ -62,11 +63,11 @@ async def main():
             log(e["start_date"], e["source"], e["name"][:56], e["event_url"])
         verify_links(events)
         log("TinySearch + TinyFetch URL provenance verified:", len(events))
-        if len(sources) != 6 or not events:
+        if set(sources) != {s.name for s in SOURCES} or not events:
             raise AssertionError("Incomplete live discovery")
         if progress["status"] == "completed":
             repeat = (await client.post("/api/searches", json=PROFILE)).json()
-            if not repeat["cached"] or any(repeat["calls"].values()) or repeat["distinct"] != len(events):
+            if not repeat["cached"] or any(repeat["calls"].values()) or repeat["distinct"] != progress["distinct"]:
                 raise AssertionError("Request cache miss")
             log("Identical request served from SQLite:", repeat["calls"])
 

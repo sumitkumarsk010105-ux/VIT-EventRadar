@@ -40,7 +40,7 @@ def evaluate(event: Event, result=None):
 
 def previous(event, cache):
     saved = cache.get("verification", event.event_url)
-    if saved and now() - saved[0] < FRESH_FOR:
+    if saved and saved[0] >= event.retrieved_at and now() - saved[0] < FRESH_FOR:
         try:
             return Verification.model_validate({**saved[1], "origin":"cache"})
         except (TypeError, ValueError):
@@ -51,7 +51,7 @@ def previous(event, cache):
 def inspect_page(page):
     raw = page.text or ""
     final = page.final_url or page.url
-    if (not valid_url(final, DOMAINS) or urlsplit(final).hostname != urlsplit(page.url).hostname
+    if (not valid_url(final, ()) or urlsplit(final).hostname != urlsplit(page.url).hostname
             or re.search(r"/(?:login|signin|sign-in|auth)(?:/|\?|$)", final, re.I)
             or not raw.strip() or BLOCKED.search(raw[:1500]) or DYNAMIC.search(raw[:500])):
         return "unverified", "Restricted, redirected or unreadable page"
@@ -96,7 +96,8 @@ async def verify(events, cache, force=False):
     if not pending:
         return results, calls
     urls = list(dict.fromkeys(u for e in pending for u in (e.event_url, e.registration_url)
-                              if u and valid_url(u, DOMAINS)))
+                              if u and valid_url(u, ()) and (u == e.event_url or
+                                  valid_url(u, DOMAINS) or urlsplit(u).hostname == urlsplit(e.event_url).hostname)))
     checks = {}
     try:
         async with open_tinyfish() as service:

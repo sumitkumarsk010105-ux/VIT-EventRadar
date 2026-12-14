@@ -4,12 +4,11 @@ from collections import OrderedDict
 from typing import Annotated
 from fastapi import FastAPI, HTTPException, Query
 
-from .models import SearchRequest, Filters, VerifyRequest
+from .models import SearchRequest, Filters, VerifyRequest, today
 from .services.ranking import rank, matches
 from .services.verification import verify
 from .services.cache import Cache
 from .services.discovery import SearchJob
-from .services.extraction import deduplicate
 
 app = FastAPI(title="VIT EventRadar", version="0.3.0")
 checking = asyncio.Lock()
@@ -31,12 +30,17 @@ def lookup(search_id: str) -> SearchJob:
 
 @app.post("/api/searches", status_code=202)
 async def start_search(request: SearchRequest, cache_only: bool = False):
+    lookup_live = bool(request.query or request.event_url) and not cache_only
+    if lookup_live:
+        request = request.model_copy(update={"force_refresh": True})
     job = SearchJob(request, Cache())
     for active in jobs.values():
         if active.status in {"waiting", "running"}:
             if active.key == job.key and (not request.force_refresh or active.request.force_refresh):
                 return active.summary()
             raise HTTPException(429, "Another search is running. Retry after it finishes.")
+    if lookup_live:
+        job.preview()
     if not job.restore():
         if cache_only:
             raise HTTPException(404, "No cached results")
@@ -60,7 +64,8 @@ async def coverage(search_id: str):
 
 
 def ranked(job, profile, filters):
-    rows = [rank(e, profile, job.cache) for e in deduplicate(job.events + job.excluded)]
+    rows = [rank(e, profile, job.cache) for e in job.results()
+            if (e.end_date or e.start_date) >= today()]
     rows.sort(key=lambda e: (-e.score, e.start_date, e.name))
     return {"status": job.status, "cached": job.cached, "data_origin": job.summary()["data_origin"],
             "events": [e for e in rows if matches(e, filters)]}
@@ -80,7 +85,7 @@ async def rerank(search_id: str, profile: SearchRequest, filters: Annotated[Filt
 @app.post("/api/searches/{search_id}/verify")
 async def registration(search_id: str, request: VerifyRequest):
     job = lookup(search_id)
-    selected = [e for e in deduplicate(job.events + job.excluded) if e.id in request.event_ids]
+    selected = [e for e in job.results() if e.id in request.event_ids]
     if len(selected) != len(set(request.event_ids)):
         raise HTTPException(404, "Unknown event ID")
     if checking.locked():

@@ -29,8 +29,13 @@ def iso_day(value):
 def parse_range(line):
     year = re.sub(r"([A-Za-z])['’](\d\d)\b", r"\g<1> 20\2", line)
     try:
-        if match := re.search(r"\b(20\d\d-\d\d-\d\d)\b", year):
-            return date.fromisoformat(match[1]), None
+        if match := re.search(r"\b(20\d\d-\d\d-\d\d)\b(?:"+SEP+r"(20\d\d-\d\d-\d\d))?", year):
+            return date.fromisoformat(match[1]), date.fromisoformat(match[2]) if match[2] else None
+        pair = re.split(r"(?<=\d)\s*(?:to|[–—])\s*(?=[A-Za-z0-9])|(?<=\d)\s+-\s+(?=[A-Za-z0-9])", year, maxsplit=1)
+        if len(pair) == 2 and all(re.search(r"\b20\d\d\b", part) for part in pair):
+            a, b = [parse_range(part)[0] for part in pair]
+            if a and b and b >= a:
+                return a, b
         if match := CROSS.search(year):
             month, start, last, end, y = match.groups()
         elif match := CROSS_DMY.search(year):
@@ -43,7 +48,8 @@ def parse_range(line):
             last = month
         else:
             return None, None
-        first = date(int(y), MONTHS[month[:3].lower()], int(start))
+        start_year = int(y) - int(month.lower().startswith("dec") and last.lower().startswith("jan"))
+        first = date(start_year, MONTHS[month[:3].lower()], int(start))
         second = date(int(y), MONTHS[last[:3].lower()], int(end)) if end else None
         if second and second < first:
             return None, None
@@ -67,28 +73,30 @@ def schedule(lines):
         if not start:
             continue
         context = text
-        if re.fullmatch(r"(?:when|runs from|starts? on|ends? on|(?:event |conference )?dates?|registration deadline):?", prev, re.I):
+        if re.fullmatch(r"(?:when|runs from|starts? on|ends? on|(?:event |conference |start |end |hackathon )?dates?|(?:registration|application|submission) deadline|register by):?", prev, re.I):
             context = prev + " " + text
         if re.fullmatch("Registration Deadline", after, re.I):
             context += " " + after
-        if re.search(r"registration deadline|last date to register|registrations? close", context, re.I):
+        if re.search(r"registration deadline|last date to register|registrations? close|register by|application deadline", context, re.I):
             deadlines[start] = context
             continue
         if re.search(r"^(?:ends? on|end date)", context, re.I):
             finish = start, context
             continue
-        if re.search(r"deadline|submission|shortlist|announc|evaluation|updated on|round 1|registration (opens|starts)", context, re.I):
+        if re.search(r"deadline|submission|shortlist|announc|evaluation|updated on|round 1|registration|apply by|published|copyright", context, re.I):
             continue
-        if re.search(r"^(?:runs from|starts? on|start date|when\b|event dates?|conference dates?|hackathon dates?)", context, re.I):
+        if re.search(r"^(?:runs from|starts?\s+(?:on\b|(?=[a-z]{3}\s+\d))|hackathon kick-?off|start date|when\b|event dates?|conference dates?|hackathon dates?)", context, re.I):
             rank = 0
         elif re.search(r"(?:scheduled (?:for|on)|held (?:on|from)|takes? place|hackathon dates?|grand finale (?:dates?|on)|hours of .+ from \d)", context, re.I):
             rank = 1
-        elif re.search(r"^(?:dates?|event starts|workshop dates?)\s*[:\-]", context, re.I):
+        elif re.search(r"^(?:dates?|event starts|workshop dates?|event period|date and time|date & time|hackathon period|duration)\s*[:\-]", context, re.I):
             rank = 2
         elif re.fullmatch(r".{0,3}" + DAY + SEP + DAY + r"\s+" + MONTH + YEAR, context, re.I):
             rank = 3
         elif re.fullmatch(r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), .{8,28}", context, re.I):
             rank = 3
+        elif i < 22 and end and len(text) < 75 and not re.search(r"round|results|phase|voting|judging|evaluation", context, re.I):
+            rank = 4
         else:
             continue
         choices.append((rank, i, start, end, context))
