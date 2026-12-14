@@ -1,6 +1,6 @@
 # VIT EventRadar credits
 
-**Team HackPulse** built VIT EventRadar for Track 3, Hackathon Radar, at the TinyFish × GDG VIT Buildathon.
+**Team No Coding** built VIT EventRadar for Track 3, Hackathon Radar, at the TinyFish × GDG VIT Buildathon.
 
 - [Sumit Kumar](https://github.com/sumitkumarsk010105-ux)
 - [Abhinav Polisetty](https://github.com/abhinavpolisetty2025-svg)
