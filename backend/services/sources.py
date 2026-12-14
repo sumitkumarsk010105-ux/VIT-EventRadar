@@ -126,9 +126,17 @@ class Source:
         place = request.preferred_location or "India"
         terms = " ".join(request.event_types) or self.topic
         if request.query:
+            from .discovery import classify_request
+            kind = classify_request(request)
             keywords, start, end = intent(request)
-            stamp = " ".join(dict.fromkeys([start.strftime("%B %Y"),end.strftime("%B %Y")]))
             keywords = keywords or request.query
+            if kind == "exact_event":
+                clean = request.query.strip()
+                yield self, clean, 0
+                yield self, f'{clean} hackathon event', 0
+                yield self, clean, 1
+                return
+            stamp = " ".join(dict.fromkeys([start.strftime("%B %Y"),end.strftime("%B %Y")]))
             primary = f'{keywords} {stamp} official registration'
             yield self, primary, 0
             alternate = re.sub(r"\bhackathon\b", "hackathon buildathon", keywords)

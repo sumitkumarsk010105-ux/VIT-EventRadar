@@ -6,7 +6,7 @@ import os
 import re
 from collections import Counter
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -53,7 +53,7 @@ def classify_request(request: SearchRequest) -> str:
             r"\b(?:hackathons|workshops|competitions|conferences|meetups|events|buildathons|in|near|around|across|online|offline|hybrid|free|upcoming|next month|this month|students?|college|team of)\b",
             q,
         )
-        if not broad and len(re.findall(r"\w+", q)) <= 6:
+        if not broad and len(re.findall(r"\w+", q)) <= 10:
             return "exact_event"
         return "natural_language"
     return "general"
@@ -68,6 +68,9 @@ class SearchJob:
                 request = request.model_copy(update={"end_date":last})
         self.request = request
         self.request_kind = classify_request(request)
+        if self.request_kind == "exact_event" and "end_date" not in request.model_fields_set:
+            request = request.model_copy(update={"end_date": request.start_date + timedelta(days=366)})
+            self.request = request
         self.cache = cache
         normalized = request.model_dump(mode="json", exclude={"force_refresh"})
         self.key = hashlib.sha256(("v3:" + str(normalized)).encode()).hexdigest()
@@ -398,7 +401,7 @@ class SearchJob:
             row.pages += 1
             row.cached_pages += int(hit)
             directory = page.url in self.directories or listing(page.url, page.title)
-            if directory and depth < 2:
+            if directory and depth < 2 and self.request_kind != "exact_event":
                 if await self.explore(page,row,depth):
                     continue
             meta = None
@@ -437,7 +440,7 @@ class SearchJob:
                     from .verification import combine, inspect_page
                     state = combine(event,{event.event_url: inspect_page(page)})
                     self.cache.put("verification",event.event_url,state.model_dump(mode="json"),state.checked_at or now())
-                reason = exclusion(event,self.request,raw)
+                reason = None if self.request_kind == "exact_event" else exclusion(event,self.request,raw)
                 if reason in (None, "mode", "no_requested_topic_evidence", "fee_unknown"):
                     self.events.append(event)
                     row.discovered += 1
@@ -544,6 +547,12 @@ def location_matches(place, event):
 def query_rejection(request, event):
     if request.event_url:
         return None if request.event_url in [event.event_url,*event.source_urls] else "url_mismatch"
+    if classify_request(request) == "exact_event":
+        core = words(request.query) - {"hackathon","workshop","competition","conference","buildathon","event","events","2025","2026","2027"}
+        target = words(event.name) | words(event.event_url) | words(event.organizer)
+        if not core or (core & target):
+            return None
+        return "name_mismatch"
     query, first, last = intent(request)
     if event.start_date > min(last,request.end_date) or (event.end_date or event.start_date) < max(first,request.start_date):
         return "outside_window"
