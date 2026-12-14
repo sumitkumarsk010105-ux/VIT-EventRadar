@@ -134,6 +134,17 @@ class ModelsAndExtraction(unittest.TestCase):
         self.assertIn("adaptive-rule-based", summary["decision_mode"])
         self.assertIn("discovered_domains", summary)
         self.assertIn("elapsed_seconds", summary)
+        self.assertEqual(summary["request_kind"], "natural_language")
+        from backend.services.discovery import classify_request
+        self.assertEqual(classify_request(SearchRequest(query="Smart India Hackathon 2027")), "exact_event")
+        self.assertEqual(classify_request(SearchRequest(event_url="https://test.devfolio.co")), "event_url")
+        self.assertEqual(classify_request(SearchRequest()), "general")
+        unrelated = extract(SOURCES[0], page(BODY.replace("Unit test hackathon", "Other Hackathon 2027")), now(), False)
+        self.assertIn(query_rejection(SearchRequest(query="DeFy Hackathon 2027"), unrelated), {"low_relevance", "name_mismatch"})
+        c = Cache(Path(tempfile.mkdtemp()) / "cancel.db")
+        c_job = SearchJob(SearchRequest(query="Nonexistent Event 2027"), c)
+        c_job.cancel("Cancelled by user")
+        self.assertFalse(c_job.restore())
 
     def test_untrusted_links(self):
         for url in ("javascript:alert(1)", URL + ".example.org", "https://devfolio.co@localhost",

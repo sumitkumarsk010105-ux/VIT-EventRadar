@@ -226,7 +226,7 @@ export default function App() {
         <aside><FilterPanel {...fields} set={next=>{if(['closed','cancelled'].includes(next.status)||next.eligibility==='Not Eligible')next.view='all';set(next)}}/></aside>
         <section className="results">
           <div className="between toolbar">
-            <div className="row title"><h2>{visible.length} {visible.length===1?'event':'events'}</h2>
+            <div className="row title"><h2>{visible.length} {visible.length===1?'event':'events'}{page!=='Saved'&&rows.length>visible.length?` (${rows.length} total)`:''}</h2>
               <select aria-label="Event visibility" value={f.view} onChange={e=>pick('view',e.target.value)}>
                 <option value="recommended">Recommended</option><option value="ongoing">Ongoing · open</option><option value="all">All results</option><option value="excluded">Excluded</option></select>
             </div>
@@ -256,7 +256,7 @@ export default function App() {
         <p>{s.failure_reason}</p>{s.issues.map((x,i)=><p key={i}>{x}</p>)}
         {s.undated?.map(url=><p key={url}><a href={url} target="_blank" rel="noopener noreferrer">Unverified date or details · {new URL(url).hostname} ↗</a></p>)}
         {Object.entries(s.excluded).map(([k,v])=><p key={k}>{k.replaceAll('_',' ')} · {v}</p>)}</details>)}
-      {job && <p className="note">This search used {job.calls.search} TinySearch, {job.calls.fetch} TinyFetch and {job.calls.agent} TinyAgent calls{job.elapsed_seconds != null ? ` in ${job.elapsed_seconds}s` : ''}. Source counts are before deduplication.</p>}
+      {job && <p className="note">This {job.request_kind ? job.request_kind.replace('_',' ') : 'discovery'} used {job.calls.search} TinySearch, {job.calls.fetch} TinyFetch ({job.calls.fetch_urls || 0} URLs) and {job.calls.agent} TinyAgent calls{job.elapsed_seconds != null ? ` in ${job.elapsed_seconds}s` : ''}. Source counts are before deduplication.</p>}
       {job?.decision_mode && <p className="note">Orchestration mode: {job.decision_mode}</p>}
       {job?.stages?.length > 0 && <details><summary>Agent workflow ({job.stages.length} stages)</summary>
         {job.stages.map((st,i)=><p key={i}><strong>{st.stage}</strong>{st.detail ? ` — ${st.detail}` : ''}</p>)}

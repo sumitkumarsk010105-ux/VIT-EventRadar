@@ -44,6 +44,21 @@ class Coverage:
         self.failure_reason = message
 
 
+def classify_request(request: SearchRequest) -> str:
+    if request.event_url:
+        return "event_url"
+    if request.query:
+        q = request.query.casefold()
+        broad = re.search(
+            r"\b(?:hackathons|workshops|competitions|conferences|meetups|events|buildathons|in|near|around|across|online|offline|hybrid|free|upcoming|next month|this month|students?|college|team of)\b",
+            q,
+        )
+        if not broad and len(re.findall(r"\w+", q)) <= 6:
+            return "exact_event"
+        return "natural_language"
+    return "general"
+
+
 class SearchJob:
     def __init__(self, request: SearchRequest, cache: Cache, *, timeout=None, agent_limit=None):
         self.id = uuid4().hex
@@ -52,12 +67,22 @@ class SearchJob:
             if last >= first and (last-request.start_date).days <= 366:
                 request = request.model_copy(update={"end_date":last})
         self.request = request
+        self.request_kind = classify_request(request)
         self.cache = cache
         normalized = request.model_dump(mode="json", exclude={"force_refresh"})
         self.key = hashlib.sha256(("v3:" + str(normalized)).encode()).hexdigest()
         self.timeout = timeout if timeout is not None else float(os.getenv("RADAR_SOURCE_SECONDS", "135"))
-        limit = agent_limit if agent_limit is not None else int(os.getenv("RADAR_AGENT_LIMIT", "1" if request.query else "0"))
+        limit = agent_limit if agent_limit is not None else int(os.getenv("RADAR_AGENT_LIMIT", "1" if (request.query or request.event_url) else "0"))
         self.agent_limit = max(0, min(2, limit))
+        default_search, default_fetch = {
+            "event_url": (0, 4),
+            "exact_event": (3, 8),
+            "natural_language": (4, 12),
+            "general": (36, 60),
+        }[self.request_kind]
+        self.search_budget = int(os.getenv("RADAR_SEARCH_BUDGET", str(default_search)))
+        self.fetch_url_budget = int(os.getenv("RADAR_FETCH_URL_BUDGET", str(default_fetch)))
+        self.searched_keys = set()
         self.targets = for_request(request)
         self.sources = {s.name: Coverage(s.name) for s in self.targets}
         self.events: list[Event] = []
@@ -79,7 +104,7 @@ class SearchJob:
         self.stages = []
         self.planned_queries = []
         self.discovered_domains = set()
-        self.mark("Understanding request", request.query or request.event_url or f"{request.institution} profile")
+        self.mark("Understanding request", f"{self.request_kind}: {request.query or request.event_url or request.institution}")
 
     def mark(self, stage: str, detail: str = ""):
         self.stage = stage
@@ -127,6 +152,8 @@ class SearchJob:
             return False
         try:
             _, data = hit
+            if data.get("status") == "cancelled":
+                return False
             events = [Event.model_validate({**item, "cached": True}) for item in data["events"]]
             self.excluded = [Event.model_validate({**item, "cached": True}) for item in data.get("excluded", [])]
             sources = {s.name: Coverage(**data["sources"][s.name]) for s in self.targets}
@@ -150,10 +177,12 @@ class SearchJob:
             origin = "mixed" if any(e.cached for e in rows) else "provider"
         live = {e.id for e in self.events + self.excluded if not e.cached}
         elapsed = round(((self.completed_at or now()) - self.started_at).total_seconds(), 1)
+        distinct_count = len(deduplicate(self.events))
         return {
             "local_matches": len(self.local), "live_matches": len(live),
             "new_events": len(live - self.known_ids) if self.request.query or self.request.event_url else None,
             "id": self.id, "status": self.status, "stage": self.stage,
+            "request_kind": self.request_kind,
             "stages": self.stages[-12:], "planned_queries": self.planned_queries[:12],
             "discovered_domains": sorted(self.discovered_domains)[:20],
             "decision_mode": AGENT_INSTRUCTIONS.decision_mode,
@@ -161,8 +190,9 @@ class SearchJob:
             "started_at": self.started_at,
             "completed_at": self.completed_at, "request": self.request,
             "cached": self.cached, "cache_hits": dict(hits), "calls": dict(counts),
+            "budgets": {"search_remaining": self.search_budget, "fetch_urls_remaining": self.fetch_url_budget, "agent_remaining": self.agent_limit},
             "cost": None, "error": self.error, "data_origin": origin,
-            "discovered": len(self.events), "distinct": len(deduplicate(self.events)),
+            "discovered": distinct_count, "distinct": distinct_count,
             "sources": {name: asdict(c) for name, c in self.sources.items()},
         }
 
@@ -223,7 +253,7 @@ class SearchJob:
             logging.getLogger("uvicorn.error").info(
                 "Research completed: local=%d live=%d new=%d calls=%s",
                 stats["local_matches"],stats["live_matches"],stats["new_events"],stats["calls"])
-        if (self.events or self.excluded) and self.provider:
+        if not self.cancelled and (self.events or self.excluded) and self.provider:
             try:
                 self.cache.put("request", self.key, {
                     "sources": {k: asdict(c) for k, c in self.sources.items()},
@@ -255,8 +285,15 @@ class SearchJob:
                             return
                         if self.request.query and (len(seen)>=12 or row.discovered or self.excluded):
                             break
+                        if not self.request.query and len(deduplicate(self.events)) >= 25:
+                            break
                         if index == 1 and row.discovered >= 5 and not self.request.broaden:
                             continue
+                        skey = (scope.domains, query.casefold(), page)
+                        if skey in self.searched_keys or self.search_budget <= 0:
+                            continue
+                        self.searched_keys.add(skey)
+                        self.search_budget -= 1
                         if index > 0 and self.request.query:
                             self.mark("Refining searches", query)
                         else:
@@ -269,8 +306,10 @@ class SearchJob:
                             if getattr(exc, 'status_code', 0) in (401, 402, 403, 429):
                                 raise
                             continue
+                        if self.cancelled:
+                            return
                         urls = [u for u in scope.candidates(results) if u not in seen
-                                and (not self.request.query or u not in self.inspected)]
+                                and u not in self.inspected]
                         from urllib.parse import urlsplit
                         self.discovered_domains.update(urlsplit(u).hostname for u in urls if urlsplit(u).hostname)
                         if urls:
@@ -282,7 +321,10 @@ class SearchJob:
                         if self.request.query:
                             urls.sort(key=lambda u: (bool(re.search(r"competehub|hackathonlist|allevents|knowafest", u)),
                                 not bool(re.search(r"devfolio\.co|unstop\.com|\.edu/|\.ac\.in/|\.devpost\.com|/register|gdg\.community|luma\.com", u))))
-                        urls = urls[:12-len(seen) if self.request.query else 8 if index else 10]
+                        cap = 8 if self.request_kind == "exact_event" else (12 - len(seen) if self.request.query else (8 if index else 10))
+                        cap = min(cap, max(0, self.fetch_url_budget))
+                        urls = urls[:cap]
+                        self.fetch_url_budget -= len(urls)
                         if self.cancelled:
                             return
                         if not urls:
@@ -545,6 +587,10 @@ def query_rejection(request, event):
         evidence.add("ai")
     # A strong title/theme signal or partial supporting evidence is enough.
     if topics & primary or len(topics & evidence) * 2 >= len(topics):
+        if classify_request(request) == "exact_event":
+            core = topics - {"hackathon","workshop","competition","conference","buildathon","event","events","2025","2026","2027"}
+            if core and not (core & (title | words(event.event_url))):
+                return "name_mismatch"
         return None
     return "low_relevance"
 
