@@ -336,8 +336,8 @@ class SearchJob:
                         row.status = "extracting"
                         self.mark("Inspecting pages", f"{len(urls)} URLs from {source.name}")
                         try:
-                            batches = await asyncio.gather(*(self.details(scope,urls[n:n+5],row)
-                                for n in range(0,len(urls),5)),return_exceptions=True)
+                            batches = await asyncio.gather(*(self.details(scope,urls[n:n+10],row)
+                                for n in range(0,len(urls),10)),return_exceptions=True)
                             row.issues.extend(failure(exc) for exc in batches if isinstance(exc,Exception))
                         except Exception as exc:
                             row.issues.append(failure(exc))

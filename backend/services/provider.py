@@ -48,7 +48,7 @@ async def pace(capability, units):
     if capability not in WINDOWS:
         return
     history = WINDOWS[capability]
-    limit = 28 if capability == "search" else 140
+    limit = 20 if capability == "search" else 40
     while True:
         clock = monotonic()
         while history and history[0] <= clock - 60:
@@ -66,7 +66,7 @@ class Provider:
         self.force = force
         self.calls = Counter(search=0, fetch=0, fetch_urls=0, agent=0)
         self.hits = Counter()
-        self.limit = asyncio.Semaphore(3)
+        self.limit = asyncio.Semaphore(2)
         self.oldest = now()
 
     def cached(self, kind, key):
@@ -95,9 +95,9 @@ class Provider:
             except (APIConnectionError, APIStatusError) as error:
                 logging.getLogger("uvicorn.error").warning("%s request failed: %s",capability,failure(error))
                 if (attempt or capability == "agent" or
-                        getattr(error, "status_code", 503) not in {502, 503, 504}):
+                        getattr(error, "status_code", 503) not in {429, 502, 503, 504}):
                     raise
-                await asyncio.sleep(1)
+                await asyncio.sleep(3 if getattr(error, "status_code", 0) == 429 else 1)
 
     async def search(self, source, query, page=0):
         key = "|".join((*source.domains, query))
