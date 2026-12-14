@@ -30,6 +30,8 @@ def valid_url(url: str, domains: tuple[str, ...]) -> bool:
 
 def failure(exc):
     if isinstance(exc, APIStatusError):
+        if exc.status_code == 403 and "max_steps" in str(exc).lower():
+            return "TinyFish HTTP 403: account lacks max_steps beta access. Agent skipped to keep the step cap."
         return f"TinyFish HTTP {exc.status_code}"
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
         return "Source timed out"

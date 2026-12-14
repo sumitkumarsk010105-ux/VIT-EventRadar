@@ -147,6 +147,13 @@ def extract(source: Source, page: FetchResult, stamp: datetime, cached: bool, me
         address = location.get("address")
         if isinstance(address, dict) and isinstance(address.get("addressLocality"), str):
             put("region", address["addressLocality"][:120])
+        if isinstance(address, dict):
+            for key in ("addressRegion", "addressCountry"):
+                value = address.get(key)
+                if isinstance(value, dict):
+                    value = value.get("name")
+                if isinstance(value, str) and value.strip():
+                    proof[key] = value.strip()[:120]
         if location.get("@type") == "VirtualLocation":
             put("mode", "online", "VirtualLocation")
     if m := re.search(r"^(?:event mode|mode|format|conference mode)?[ :\-]*(Online|Offline|Hybrid|Virtual|Physical|In.person)(?:[ .]|$)", body, re.M | re.I):

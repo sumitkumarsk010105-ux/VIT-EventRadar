@@ -49,7 +49,7 @@ class AgentResult(BaseModel):
     event_url: str | None
     registration_url: str | None
     source_urls: list[str] | None
-    retrieved_at: AwareDatetime | None
+    retrieved_at: AwareDatetime | date | None
     error: str | None
 
 
@@ -119,7 +119,7 @@ class TinyFishService:
             url=url,
             goal=goal(query, remaining),
             output_schema=agent_schema(),
-            agent_config=AgentConfig(max_steps=5, max_duration_seconds=45),
+            agent_config=AgentConfig(max_duration_seconds=25),
         )
         if result.status == RunStatus.COMPLETED and isinstance(result.result, dict):
             import json

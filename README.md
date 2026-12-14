@@ -27,11 +27,19 @@ EventRadar searches public websites in parallel, extracts event details and link
 | Discovery | TinyFish Python SDK |
 | Storage | SQLite for provider responses and verification, browser storage for profiles and bookmarks |
 
-### TinyFish integration
+### TinyFish integration & Autonomous Agent Architecture
 
-The [server-side service](backend/services/tinyfish.py) uses the [official Python SDK](https://pypi.org/project/tinyfish/). Type a name or topic and press **Enter** to see local matches while TinySearch searches the open web. Paste a public HTTPS event link to check that page directly. TinyFetch reads event pages, structured metadata and registration pages. Search snippets alone never establish event details.
+The [server-side service](backend/services/tinyfish.py) uses the [official Python SDK](https://pypi.org/project/tinyfish/). When a user submits a natural-language request (for example, *"Find AI hackathons near VIT next month"*), `SearchJob` runs an explicit multi-stage research pipeline:
 
-Local text searches allow one budget-checked TinyAgent fallback by default for dynamic pages or listings. Set `$env:RADAR_AGENT_LIMIT="0"` before starting the server to disable it. The app never submits registration forms.
+1. **Understanding request** — A rule-based intent parser (`sources.intent`) extracts event types, date ranges, location constraints, mode, and topic keywords.
+2. **Planning searches** — Generates dynamic open-web queries and reformulations (`sources.searches`) rather than restricting discovery to a fixed list of sites.
+3. **Searching live internet** — Calls **TinySearch** (`client.search.query`) across the open web and supported platforms while immediately previewing matching SQLite cache entries.
+4. **Inspecting websites** — Calls **TinyFetch** (`client.fetch.get_contents`) to extract markdown, links, and JSON-LD metadata, navigating event listing pages and pagination.
+5. **Dynamic fallback** — Uses **TinyAgent** (`client.agent.run` with `AgentConfig(max_duration_seconds=25)` and wallet balance checks) for JavaScript-heavy pages when TinyFetch cannot extract details.
+6. **Refining search** — Automatically tries alternative queries and pagination when initial results are insufficient.
+7. **Verifying & ranking** — Extracts structured evidence (dates, venue, mode, team size, fee, registration status) without fabricating unknowns, scores against the student profile, and saves newly discovered events to SQLite.
+
+Set `$env:RADAR_AGENT_LIMIT="0"` before starting the server to disable TinyAgent fallback. The app never submits registration forms.
 
 The default search window starts today in India and ends 60 days later. A preliminary deduplication step combines normalized titles and start dates while preserving source links. A failed source does not discard results from the others.
 
@@ -107,6 +115,8 @@ Optional integration commands from the root are `python -m backend.check_tinyfis
 
 ## Known limitations
 
+- Natural-language understanding uses a deterministic rule-based parser rather than an external LLM API, so highly ambiguous phrasing may require simpler keywords.
+- TinyAgent runs with a duration cap (`max_duration_seconds=25`) rather than `max_steps` because the TinyFish account does not have `max_steps` beta access.
 - Registration controls are public signals. Login walls, missing information and conflicting deadlines can prevent confirmation. The app never registers a student.
 - Eligibility depends on published evidence. Confirm requirements such as ID, age and in-person attendance with the organizer.
 - Results depend on accessible pages. Similar event names and dates can collide during deduplication. Calendar exports use all-day dates.

@@ -118,6 +118,20 @@ class ModelsAndExtraction(unittest.TestCase):
         self.assertEqual(set(out[0].source_urls), {URL, URL + "/overview"})
         self.assertEqual(a.source_urls, [URL])
 
+    def test_relevance_location_and_stages(self):
+        from backend.services.discovery import location_matches, query_rejection
+        event = extract(SOURCES[0], page(BODY + "\nVenue: Vellore\nMode: Offline\n"), now(), False)
+        self.assertTrue(location_matches("vit", event))
+        self.assertTrue(location_matches("vellore", event))
+        req = SearchRequest(query="Find AI hackathons near VIT for team of 2")
+        self.assertIsNone(query_rejection(req, event))
+        self.assertEqual(query_rejection(SearchRequest(query="online AI hackathon"), event), "mode_mismatch")
+        self.assertEqual(query_rejection(SearchRequest(query="AI hackathon in Mumbai"), event), "location_mismatch")
+        job = SearchJob(req, Cache(Path(tempfile.mkdtemp()) / "t.db"))
+        summary = job.summary()
+        self.assertEqual(summary["stage"], "Understanding request")
+        self.assertTrue(summary["stages"])
+
     def test_untrusted_links(self):
         for url in ("javascript:alert(1)", URL + ".example.org", "https://devfolio.co@localhost",
                     "https://localhost", "https://test.devfolio.co:abc/", "http://devfolio.co"):

@@ -4,6 +4,7 @@ import hashlib
 import logging
 import os
 import re
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from uuid import uuid4
@@ -24,6 +25,8 @@ class Coverage:
     source: str
     status: str = "waiting"
     candidates: int = 0
+    extracted: int = 0
+    listings: int = 0
     pages: int = 0
     cached_pages: int = 0
     discovered: int = 0
@@ -61,6 +64,7 @@ class SearchJob:
         self.local: list[Event] = []
         self.known_ids = set()
         self.inspected = set()
+        self.directories = set()
         self.fresh_urls = set()
         self.status = "waiting"
         self.started_at = now()
@@ -69,6 +73,16 @@ class SearchJob:
         self.cached = False
         self.error = None
         self.slots = asyncio.Semaphore(5)
+        self.stage = "Understanding request"
+        self.stages = []
+        self.planned_queries = []
+        self.mark("Understanding request", request.query or request.event_url or f"{request.institution} profile")
+
+    def mark(self, stage: str, detail: str = ""):
+        self.stage = stage
+        entry = {"stage": stage, "detail": detail[:140]}
+        if not self.stages or self.stages[-1] != entry:
+            self.stages.append(entry)
 
     def preview(self):
         candidates = []
@@ -122,7 +136,9 @@ class SearchJob:
         return {
             "local_matches": len(self.local), "live_matches": len(live),
             "new_events": len(live - self.known_ids) if self.request.query or self.request.event_url else None,
-            "id": self.id, "status": self.status, "started_at": self.started_at,
+            "id": self.id, "status": self.status, "stage": self.stage,
+            "stages": self.stages[-12:], "planned_queries": self.planned_queries[:12],
+            "started_at": self.started_at,
             "completed_at": self.completed_at, "request": self.request,
             "cached": self.cached, "cache_hits": dict(hits), "calls": dict(counts),
             "cost": None, "error": self.error, "data_origin": origin,
@@ -150,6 +166,11 @@ class SearchJob:
             failed = sum(c.status == "failed" for c in self.sources.values())
             self.status = "failed" if failed == len(self.sources) and not self.events else (
                 "partial" if failed else "completed")
+            if self.status == "failed":
+                self.mark("Search failed", self.error or "No sources succeeded")
+            else:
+                self.mark("Ranking results", f"{len(deduplicate(self.events))} verified events")
+                self.mark("Search complete", f"{len(deduplicate(self.events))} events ready")
         if old and self.provider:
             # Keep last-known-good pages only for failed reads. New evidence wins.
             for item in old[1].get("events", []):
@@ -161,6 +182,17 @@ class SearchJob:
                                for e in self.events + self.excluded):
                         self.events.append(prior)
                         self.provider.oldest = min(self.provider.oldest, prior.retrieved_at)
+        reasons = Counter()
+        for row in self.sources.values():
+            reasons.update(row.excluded)
+            missing = row.candidates - row.listings - row.discovered - sum(row.excluded.values())
+            if missing > 0:
+                reasons["unreadable_or_incomplete"] += missing
+        logging.getLogger("uvicorn.error").info(
+            "Discovery %s candidates=%d listings=%d extracted=%d rejected=%d reasons=%s distinct=%d",
+            self.id[:8], sum(r.candidates for r in self.sources.values()),
+            sum(r.listings for r in self.sources.values()), sum(r.extracted for r in self.sources.values()),
+            sum(reasons.values()), dict(reasons), len(deduplicate(self.events)))
         if self.request.query:
             stats = self.summary()
             logging.getLogger("uvicorn.error").info(
@@ -187,12 +219,21 @@ class SearchJob:
                         row.candidates = 1
                         row.status = "extracting"
                         await self.details(source, [self.request.event_url], row)
-                    searches = [] if self.request.event_url else source.searches(self.request)
+                    searches = [] if self.request.event_url else list(source.searches(self.request))
+                    if searches:
+                        self.mark("Planning searches", f"{len(searches)} dynamic queries for {source.name}")
+                        for _, q, _ in searches:
+                            if q not in self.planned_queries:
+                                self.planned_queries.append(q)
                     for index, (scope, query, page) in enumerate(searches):
                         if self.request.query and (len(seen)>=20 or row.discovered or self.excluded):
                             break
                         if index == 1 and row.discovered >= 5 and not self.request.broaden:
                             continue
+                        if index > 0 and self.request.query:
+                            self.mark("Refining search", query)
+                        else:
+                            self.mark("Searching live internet", query)
                         row.status = "searching"
                         try:
                             results = await self.provider.search(scope, query, page)
@@ -201,11 +242,9 @@ class SearchJob:
                             if getattr(exc, 'status_code', 0) in (401, 402, 403, 429):
                                 raise
                             continue
-                        urls = [u for u in scope.candidates(results) if u not in seen]
-                        if self.request.query:
-                            directories = [r.url for r in results if listing(r.url) and valid_url(r.url,())
-                                           and r.url not in seen and r.url not in urls][:2]
-                            urls = directories + urls
+                        urls = [u for u in scope.candidates(results) if u not in seen
+                                and (not self.request.query or u not in self.inspected)]
+                        self.directories.update(r.url for r in results if r.url in urls and listing(r.url,r.title))
                         if index == 2 and source.name == "VIT":
                             urls = [u for u in urls if "gdg.community.dev" not in u or
                                     "vellore" in u.lower()]
@@ -220,6 +259,7 @@ class SearchJob:
                         seen.update(urls)
                         self.inspected.update(urls)
                         row.status = "extracting"
+                        self.mark("Inspecting websites", f"{len(urls)} URLs from {source.name}")
                         try:
                             batches = await asyncio.gather(*(self.details(scope,urls[n:n+5],row)
                                 for n in range(0,len(urls),5)),return_exceptions=True)
@@ -248,19 +288,20 @@ class SearchJob:
             if depth==0 and dest.hostname==host and re.search(r"[?&]page=2\b|/page/2/?$",link):
                 next_page = link
             elif (not listing(link) and not re.search(r"login|signin|signup|logout|\.pdf|/blog/",link,re.I)
-                  and (re.search(r"/(?:e|events?|hackathons?|workshops?|competitions?|challenges?)/[\w-]+",dest.path,re.I)
+                  and (re.search(r"/(?:e|events?|hackathons?|workshops?|competitions?|challenges?|conferences?|meetups?|20\d\d)/[\w-]+",dest.path,re.I)
                        or dest.hostname.endswith((".devfolio.co",".devpost.com")))):
                 wanted.append(link)
         words = intent(self.request)[0].split()
         wanted.sort(key=lambda u:-sum(w in u.lower() for w in words))
-        follow = list(dict.fromkeys(wanted))[:4 if not depth else 2]
+        follow = list(dict.fromkeys(wanted))[:8 if not depth else 4]
         if next_page and not row.discovered:
             follow.append(next_page)
-        follow = follow[:max(0,26-len(self.inspected))]
+        follow = follow[:max(0,32-len(self.inspected))] if self.request.query else follow[:max(0,24-row.candidates)]
         self.inspected.update(follow)
         if follow:
+            row.listings += 1
             row.candidates += len(follow)
-            await self.details(self.targets[0],follow,row,depth+1)
+            await self.details(Source(row.source, (), "event"),follow,row,depth+1)
         return bool(follow)
 
     async def details(self, source, urls, row, depth=0):
@@ -277,7 +318,8 @@ class SearchJob:
                 continue
             row.pages += 1
             row.cached_pages += int(hit)
-            if self.request.query and depth < 2 and (listing(page.url) or re.search(r"[?&]page=2\b|/page/2/?$",page.url)):
+            directory = page.url in self.directories or listing(page.url, page.title)
+            if directory and depth < 2:
                 if await self.explore(page,row,depth):
                     continue
             meta = None
@@ -291,8 +333,8 @@ class SearchJob:
                 continue
             origin = source if source.domains else source_for(page.url, source.name)
             try:
-                event = None if listing(page.url) else extract(origin, page, stamp, hit, meta)
-                if event is None and page.url not in metadata and (
+                event = None if directory else extract(origin, page, stamp, hit, meta)
+                if event is None and not directory and page.url not in metadata and (
                         self.request.event_url or origin.name in ("Luma","Eventbrite","Devpost")):
                     async for html, when, cached in self.provider.pages(origin, [page.url], row.issues, html=True):
                         event = extract(origin, page, min(when, stamp), cached or hit, structured_event(html.text))
@@ -301,14 +343,17 @@ class SearchJob:
             except (ValidationError, ValueError, TypeError):
                 row.skip("invalid_data")
                 continue
+            if event:
+                row.extracted += 1
             if event and not event.cached:
                 self.fresh_urls.update(event.source_urls)
             if event is None:
                 row.skip("insufficient_page_evidence")
                 row.undated.append(page.url)
-            elif self.request.query and not matches_query(self.request, event):
-                row.skip("name_mismatch")
+            elif self.request.query and (reason := query_rejection(self.request, event)):
+                row.skip(reason)
             else:
+                self.mark("Verifying event information", event.name)
                 if self.request.query and not event.cached and event.verification_status=="page evidence" and event.event_url == (page.final_url or page.url):
                     from .verification import combine, inspect_page
                     state = combine(event,{event.event_url: inspect_page(page)})
@@ -329,8 +374,9 @@ class SearchJob:
         host = urlsplit(base).hostname
         links = [u for u in page.links if valid_url(u, ()) and u != base and not urlsplit(u).query
                  and (urlsplit(u).hostname == host or valid_url(u, ("unstop.com","devfolio.co","luma.com","devpost.com")))]
-        reg = None if listing(base) else next((u for u in links if re.search(r"/(register|apply|registration)/?$",u,re.I)),None)
-        org = None if listing(base) else next((u for u in links if urlsplit(u).hostname == host and
+        directory = page.url in self.directories or listing(base, page.title)
+        reg = None if directory else next((u for u in links if re.search(r"/(register|apply|registration)/?$",u,re.I)),None)
+        org = None if directory else next((u for u in links if urlsplit(u).hostname == host and
                     re.search(r"/(organizer|about-event|event-details|overview)/?$",u,re.I)),None)
         visited = [base]
         for link in dict.fromkeys(filter(None,[reg,org])):
@@ -346,7 +392,7 @@ class SearchJob:
                     if link == reg:
                         event.registration_url = link
                     return event
-        if not (DYNAMIC.search(page.text or "") or listing(base)) or len(visited)>=3:
+        if not (DYNAMIC.search(page.text or "") or directory) or len(visited)>=3:
             return None
         if self.agent_limit <= 0:
             row.issues.append("JavaScript required, agent budget disabled or used: "+base)
@@ -377,36 +423,86 @@ class SearchJob:
             return None
 
 
-def matches_query(request, event):
+def words(text):
+    return set(re.findall(r"\w+", (text or "").casefold()))
+
+
+def location_matches(place, event):
+    """Use published geographic fields first. Never infer a venue from a sponsor."""
+    country = event.evidence.get("addressCountry", "")
+    explicit = " ".join(filter(None, (event.venue, event.region, event.evidence.get("addressRegion"),country)))
+    geo = words(explicit)
+    place_words = words(place)
+    if not geo or geo <= {"online","virtual","remote","tbd"} or place_words & {"vit","iitm"}:
+        geo |= words(event.organizer) | words(event.name)
+        if not place_words <= geo:
+            geo |= words(event.description)
+    if country.casefold() in {"in","ind","india"}:
+        geo.add("india")
+    if "india" in place_words and "india" not in geo:
+        if country or event.evidence.get("country_reference"):
+            return False
+        # Supplement incomplete country labels only with a published locality.
+        if geo.intersection({"vellore","chennai","bengaluru","bangalore","mumbai","delhi",
+                             "pune","patiala","hyderabad","goa","kolkata","nagpur","jaipur"}):
+            geo.add("india")
+    for a, b in (("bangalore","bengaluru"), ("vit","vellore"), ("chennai","madras"), ("mumbai","bombay")):
+        if geo & {a, b}:
+            geo.update((a, b))
+    if {"new", "delhi"} <= geo or "delhi" in geo:
+        geo.update(("delhi", "new"))
+    return place_words <= geo
+
+
+def query_rejection(request, event):
     if request.event_url:
-        return request.event_url in [event.event_url, *event.source_urls]
-    def compact(s):
-        return re.sub(r"[\W_]+", "", s.casefold())
-    target = " ".join(compact(v) for v in (event.name, event.event_url, event.event_type,
-        event.organizer, event.description, event.region, event.venue, event.mode,
-        *event.themes, *event.technologies) if v)
+        return None if request.event_url in [event.event_url,*event.source_urls] else "url_mismatch"
     query, first, last = intent(request)
-    if event.start_date>last or (event.end_date or event.start_date)<first:
-        return False
-    if " or " in query:
-        return any(matches_query(request.model_copy(update={"query":part}),event)
-                   for part in query.split(" or ") if part)
-    terms = re.findall(r"[\w]+", query.casefold())
-    ignore = {"upcoming","in","the","at","near","for","on","event","events","this","next"}
-    def match(term):
-        if term in ignore:
-            return True
-        if term=="india":
-            return bool(re.search(r"india\b|\.ac\.in/|vellore|chennai|bengaluru|bangalore|mumbai|delhi|pune|patiala|hyderabad|goa\b", " ".join([event.event_url,event.description or "",*event.evidence.values()]), re.I))
-        if term=="online":
-            return event.mode in ("online","hybrid") or (not event.mode and "online" in target)
-        if term=="ai":
-            return "AI/ML" in event.themes or bool(re.search(r"\bai\b",event.name,re.I))
-        if term=="free":
-            return (event.registration_fee or "").lower() in ("free","0","0 inr","nada.")
-        if term=="coding":
-            return bool(event.technologies or "Web Development" in event.themes or re.search("coding|programming|code",target))
-        if len(term)<=3:
-            return bool(re.search(r"\b"+re.escape(term)+r"\b"," ".join([event.name,event.event_url,event.description or "",event.venue or "",event.organizer or "",*event.themes]),re.I))
-        return compact(term) in target
-    return all(map(match,terms))
+    if event.start_date > min(last,request.end_date) or (event.end_date or event.start_date) < max(first,request.start_date):
+        return "outside_window"
+    raw = (request.query or "").casefold()
+    # Capture location phrases before intent() removes the prepositions.
+    places = re.findall(r"\b(?:in|near|around|across|at)\s+([\w -]+?)(?=\s+(?:in|on|for|with|at|next|this|during|from|happening|starting|scheduled|online|offline|hybrid|and|that|which|where|hackathons?|workshops?|events?)\b|[,.?!]|$)", raw)
+    terms = words(query)
+    if "india" in terms:
+        places.append("india")
+    for place in places:
+        value = words(place) & terms
+        if not value or value <= {"ai","ml","coding","web","development","tech","person","online","offline","hybrid"}:
+            continue
+        if not any(location_matches(" ".join(words(option) & value), event)
+                   for option in place.split(" or ") if words(option) & value):
+            return "location_mismatch"
+        terms -= value
+    modes = terms & {"online","offline","hybrid"}
+    if re.search(r"\bin[ -]person\b",raw):
+        modes.add("offline")
+        terms.discard("person")
+    if modes and event.mode not in modes and not (event.mode=="hybrid" and "online" in modes):
+        return "mode_mismatch"
+    if "free" in terms and (event.registration_fee or "").lower() not in ("free","0","0 inr","nada."):
+        return "fee_mismatch"
+    kinds = terms & {"hackathon","workshop","competition","conference","meetup","buildathon"}
+    title = words(event.name)
+    if kinds and not (kinds & (title | words(event.event_type)) or
+                      ("hackathon" in kinds and "buildathon" in title)):
+        return "event_type_mismatch"
+    topics = terms - modes - kinds - {"free","or","around","during","student","students","college",
+        "interesting","good","best","popular","beginner","friendly","great","exciting","technical","tech",
+        "team","members","solo","find","near","upcoming"} - {w for w in terms if w.isdigit()}
+    if not topics:
+        return None
+    primary = title | words(" ".join(event.themes + event.technologies)) | words(event.organizer)
+    evidence = primary | words(event.description) | words(event.venue) | words(event.region)
+    if event.technologies or "Web Development" in event.themes or evidence & {"programming","code"}:
+        evidence.add("coding")
+    if {"artificial","intelligence"} <= evidence:
+        evidence.add("ai")
+    # A strong title/theme signal or partial supporting evidence is enough.
+    if topics & primary or len(topics & evidence) * 2 >= len(topics):
+        return None
+    return "low_relevance"
+
+
+def matches_query(request, event):
+    return query_rejection(request,event) is None

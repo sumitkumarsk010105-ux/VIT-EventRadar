@@ -42,12 +42,12 @@ h1{font-size:clamp(52px,5.6vw,82px);line-height:1;letter-spacing:-.055em;color:#
 .intro p{margin:9px 0 24px;font-weight:600;font-size:18px;letter-spacing:-.015em}
 .searchRow,.search{display:flex;align-items:center;gap:14px}
 .search{padding:0 17px;flex:1;min-width:0;height:54px}
-.search input{flex:1;min-width:0;outline:0;font-size:16px}
+.search input{flex:1;min-width:0;outline:0;font-size:16px;text-overflow:ellipsis}
 .search input::placeholder{color:#616661}
 .search:focus-within{box-shadow:5px 5px #000}
 .searchRow .btn{height:54px;font-size:17px;padding:0 23px;box-shadow:4px 4px #000}
 .searchRow .btn svg,.search svg{width:22px;height:22px}
-.signal{position:absolute;right:-.5%;width:39%;max-height:258px;overflow:visible;z-index:-1;transform:translateY(7px)}
+.signal{position:absolute;right:0;width:39%;max-height:258px;overflow:visible;z-index:-1;transform:translateY(7px)}
 .info{padding:18px 0 23px;font-size:14px;font-weight:700}
 .info .row{gap:7px}
 .info button:hover,.filters header button:hover,nav button:hover,.agenda button:hover{text-decoration:underline}
@@ -131,7 +131,10 @@ details a{text-decoration:underline}
 summary{font-weight:900}
 .option{flex:none;white-space:nowrap;font-size:14px;padding:6px 11px;min-height:34px;box-shadow:2px 2px #000}
 .profile legend{margin-bottom:10px}
-.apply{position:sticky;bottom:14px;justify-self:center}
+dialog>div:has(.apply){display:grid;grid-template-rows:auto minmax(0,1fr);max-height:calc(90dvh - 4px)}
+.modalBody:has(.apply){grid-template-rows:minmax(0,1fr) auto;min-height:0}
+.modalBody .filters{overflow-y:auto;overscroll-behavior:contain}
+.apply{justify-self:center}
 .calendar{overflow:hidden}
 .calendar header{padding:16px;background:var(--sun);border-bottom:var(--line)}
 .days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;background:black;border-bottom:var(--line)}
@@ -194,7 +197,7 @@ dialog h2,.calendar h2{font-size:23px}
 .profile .btn{flex:1 1 auto;padding-inline:9px}
 .detailsGrid{grid-template-columns:1fr;gap:10px}
 nav{gap:6px;justify-content:space-between}
-.signal{width:43%;right:-4%;top:13%}
+.signal{width:39%;top:13%}
 .brand{font-size:21px;gap:6px}.user svg:last-child{display:none}
 nav button{font-size:14px;gap:5px}
 .siteFoot{font-size:13px}

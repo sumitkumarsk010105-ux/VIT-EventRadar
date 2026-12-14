@@ -32,8 +32,13 @@ def intent(request):
     return " ".join(re.findall(r"[\w+#.-]+",text)).strip(". "), first, last
 
 
-def listing(url):
-    return bool(re.search(r"/(?:hackathons|events|allhacks|workshops|competitions|challenges)(?:/|\?[^#]*)?$",url,re.I))
+def listing(url, title=""):
+    """Recognise directories by path or by a list heading, including dated indexes."""
+    path = urlsplit(url).path.lower().rstrip("/")
+    return bool(re.search(
+        r"/(?:hackathons|events|allhacks|workshops|competitions|challenges|conferences|meetups|calendar|discover|all-events|upcoming-events)(?:/page/\d+|/\d{4}|/[a-z]+-\d{4})?$",
+        path) or re.search(r"\b(?:upcoming|all|browse|best|top \d+)\s+(?:\w+\s+){0,2}(?:hackathons|events|workshops|competitions|conferences)\b|^hackathons in\b",
+                           title or "",re.I))
 
 
 @dataclass(frozen=True)
@@ -56,10 +61,15 @@ class Source:
             if (host.startswith("blogs.") or "/press-releases" in path or "/course_pages/" in path
                     or path in {"/ds", "/schoolconnect", "/open-calls"}):
                 continue
-            if any(x in path for x in ("login", "sign-in", "signup", "/blog/", "/discover/",
+            if any(x in path for x in ("login", "sign-in", "signup", "/blog/",
                                        "/map", ".pdf", "/registration.", "/privacy", "/terms")):
                 continue
-            if self.name == "Devfolio":
+            if not self.domains and host.split(".")[-2] in {
+                    "youtube", "facebook", "instagram", "linkedin", "reddit", "pinterest", "x", "twitter"}:
+                continue
+            if listing(url, result.title):
+                key = host + path
+            elif self.name == "Devfolio":
                 if host in {"devfolio.co", "www.devfolio.co", "api.devfolio.co"}:
                     continue
                 key = host
@@ -80,10 +90,6 @@ class Source:
                 if self.name == "Devpost" and not host.endswith(".devpost.com"):
                     continue
                 if self.name == "Eventbrite" and "/e/" not in path:
-                    continue
-                if not self.domains and (host.split(".")[-2] in {
-                    "youtube", "facebook", "instagram", "linkedin", "reddit", "pinterest", "x", "twitter"}
-                    or re.search(r"(?i)top \d+|best hackathons|hackathons in india|upcoming hackathons", result.title)):
                     continue
                 if self.name == "Luma" and host not in self.domains:
                     continue

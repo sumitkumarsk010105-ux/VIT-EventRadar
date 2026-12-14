@@ -175,13 +175,17 @@ export default function App() {
       {error && <div className="alert" role="alert">{error}</div>}
       {page!=='Saved' && job && !job.cached && job.new_events!=null &&
         <div className="alert" role="status">
-          <strong>{job.request.query || 'Event link'}</strong> · {job.local_matches} local matches · {job.live_matches} live web matches · {job.new_events} newly discovered
-          {busy && (job.calls.fetch ? ' · Reading event pages…' : ' · Searching the web…')}
+          <strong>{job.request.query || 'Event link'}</strong> · {job.stage || job.status} · {job.local_matches} local matches · {job.live_matches} live web matches · {job.new_events} newly discovered
+          {busy && job.calls && ` · ${job.calls.search} TinySearch · ${job.calls.fetch} TinyFetch · ${job.calls.agent} TinyAgent`}
           {!busy && !job.live_matches && job.status==='completed' && (sources.some(s=>s.undated?.length||s.issues.length) ? ' · Some pages could not be verified. No fresh match confirmed.' : ' · No upcoming matches on the pages checked.')}
         </div>}
       {!busy && (searchProfile.query||searchProfile.event_url||searchProfile.broaden) && <button className="btn" onClick={()=>scan(profile)}>Back to profile results</button>}
       {verificationNote && <div className="alert between" role="status">{verificationNote}<button onClick={()=>report('')}>Dismiss</button></div>}
-      {busy && sources.length>0 && <div className="progress" aria-live="polite">{sources.map(s=><span key={s.source}>{s.source} · {s.status}</span>)}</div>}
+      {busy && (job?.stage || sources.length>0) && <div className="progress" aria-live="polite">
+        {job?.stage && <span>Agent: {job.stage}</span>}
+        {job?.calls && <span>TinySearch {job.calls.search} · TinyFetch {job.calls.fetch} · TinyAgent {job.calls.agent}</span>}
+        {sources.map(s=><span key={s.source}>{s.source} · {s.status}</span>)}
+      </div>}
       <div className="layout">
         <aside><FilterPanel {...fields} set={next=>{if(['closed','cancelled'].includes(next.status)||next.eligibility==='Not Eligible')next.view='all';set(next)}}/></aside>
         <section className="results">
@@ -217,6 +221,10 @@ export default function App() {
         {s.undated?.map(url=><p key={url}><a href={url} target="_blank" rel="noopener noreferrer">Unverified date or details · {new URL(url).hostname} ↗</a></p>)}
         {Object.entries(s.excluded).map(([k,v])=><p key={k}>{k.replaceAll('_',' ')} · {v}</p>)}</details>)}
       {job && <p className="note">This search used {job.calls.search} TinySearch, {job.calls.fetch} TinyFetch and {job.calls.agent} TinyAgent calls. Source counts are before deduplication.</p>}
+      {job?.stages?.length > 0 && <details><summary>Agent workflow ({job.stages.length} stages)</summary>
+        {job.stages.map((st,i)=><p key={i}><strong>{st.stage}</strong>{st.detail ? ` — ${st.detail}` : ''}</p>)}
+        {job.planned_queries?.length > 0 && <p><strong>Planned queries:</strong> {job.planned_queries.join(' | ')}</p>}
+      </details>}
       <button disabled={busy||checking} className="btn sun" onClick={scanAction}><RefreshCw/>Scan web</button>
     </Modal>}
     {modal==='export' && <Modal {...sheet('Export results')}><p>Download the {visible.length} events in this view.</p>

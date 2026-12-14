@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections import OrderedDict
 
 from typing import Annotated
@@ -67,8 +68,11 @@ def ranked(job, profile, filters):
     rows = [rank(e, profile, job.cache) for e in job.results()
             if (e.end_date or e.start_date) >= today()]
     rows.sort(key=lambda e: (-e.score, e.start_date, e.name))
+    visible = [e for e in rows if matches(e, filters)]
+    logging.getLogger("uvicorn.error").info("Discovery %s view=%s displayed=%d filtered=%d",
+        job.id[:8], filters.view, len(visible), len(rows)-len(visible))
     return {"status": job.status, "cached": job.cached, "data_origin": job.summary()["data_origin"],
-            "events": [e for e in rows if matches(e, filters)]}
+            "events": visible}
 
 
 @app.get("/api/searches/{search_id}/events")
