@@ -1,6 +1,6 @@
 # VIT EventRadar
 
-**Team HackPulse · TinyFish × GDG VIT Buildathon · Track 3 — Hackathon Radar**
+**Team No Coding · TinyFish × GDG VIT Buildathon · Track 3 — Hackathon Radar**
 
 VIT EventRadar helps students discover hackathons, workshops, competitions and conferences, check registration, and decide which opportunities fit their team.
 
@@ -111,7 +111,7 @@ Optional integration commands from the root are `python -m backend.check_tinyfis
 - SQLite search and page caches default to six hours. Registration checks expire after at most one hour. Refresh bypasses local caches but upstream cache rules may still apply.
 - This local MVP has no multi-user authentication. Keep it on loopback. Search IDs are in memory, and bookmarks belong to the current browser.
 
-## Team HackPulse
+## Team No Coding
 
 - [Sumit Kumar](https://github.com/sumitkumarsk010105-ux)
 - [Abhinav Polisetty](https://github.com/abhinavpolisetty2025-svg)
