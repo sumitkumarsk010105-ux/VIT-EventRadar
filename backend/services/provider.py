@@ -91,6 +91,7 @@ class Provider:
                     log.info("%s response received (%d results)", label, len(getattr(result, "results", []) or []))
                     return result
             except (APIConnectionError, APIStatusError) as error:
+                logging.getLogger("uvicorn.error").warning("%s request failed: %s",capability,failure(error))
                 if (attempt or capability == "agent" or
                         getattr(error, "status_code", 503) not in {502, 503, 504}):
                     raise

@@ -45,6 +45,30 @@ def search_result():
 
 
 class ModelsAndExtraction(unittest.TestCase):
+    def test_natural_language_and_rollover(self):
+        from backend.services.sources import intent, for_request
+        from datetime import date
+        req = SearchRequest(query="Can you find hackathons in India next month?").model_copy(
+            update={"start_date":date(2026,12,14)})
+        self.assertEqual(intent(req), ("hackathon india",date(2027,1,1),date(2027,1,31)))
+        plan = list(for_request(req)[0].searches(req))
+        self.assertTrue(all(not scope.domains for scope,_,_ in plan))
+        self.assertIn("January 2027", plan[0][1])
+        self.assertNotEqual(plan[0][1],plan[1][1])
+        self.assertEqual(plan[-1][2],1)
+
+    def test_agent_contract_and_title_dates(self):
+        from backend.services.tinyfish import agent_schema, AgentResult
+        schema = agent_schema()
+        self.assertEqual(set(schema["required"]),set(AgentResult.model_fields))
+        self.assertTrue(schema["properties"]["fee"]["nullable"])
+        self.assertNotIn("additionalProperties",schema)
+        with self.assertRaises(ValidationError):
+            AgentResult.model_validate({"success":True})
+        e = extract(SOURCES[0],page("Starts Jan 4, 2027").model_copy(
+            update={"title":"Unit hackathon - Jan 4 - Jan 29, 2027"}),now(),False)
+        self.assertEqual(str(e.end_date),"2027-01-29")
+
     def test_ist_defaults_and_invalid_inputs(self):
         req = SearchRequest()
         self.assertEqual((req.start_date, req.end_date), (today(), today() + timedelta(days=60)))
@@ -168,12 +192,33 @@ class OfflinePipeline(unittest.IsolatedAsyncioTestCase):
             page("Please enable JavaScript", URL + "/2"),
             page("Access denied. Enable JavaScript", URL + "/3"),
         ], errors=[])
-        self.service.read_dynamic.return_value = BODY
+        from backend.services.tinyfish import AgentResult
+        def structured(url, query, remaining):
+            fields = dict.fromkeys(AgentResult.model_fields)
+            fields.update(success=True,event_name="Unit test hackathon",event_type="hackathon",
+                          start_date=DAY,event_url=url,source_urls=[url])
+            return AgentResult(**fields)
+        self.service.read_dynamic.side_effect = structured
         row = job.sources["Devfolio"]
         await job.details(SOURCES[0], [URL + f"/{n}" for n in range(1, 4)], row)
         self.assertEqual(job.provider.calls["agent"], 1)
         self.assertEqual(row.discovered, 1)
         self.assertEqual(len(row.issues), 2)
+
+    async def test_listing_pagination_and_detail(self):
+        job = SearchJob(SearchRequest(query="find hackathons"),self.cache,agent_limit=0)
+        job.provider = Provider(self.service,self.cache)
+        base = "https://college.example.org/events"
+        second = base+"?page=2"
+        url = base+"/unit"
+        pages = {base:page("Events",base).model_copy(update={"links":[second]}),
+                 second:page("Events",second).model_copy(update={"links":[url]}),url:page(BODY,url)}
+        async def fetch(urls):
+            return FetchResponse(results=[pages[u] for u in urls],errors=[])
+        self.service.fetch.side_effect = fetch
+        await job.details(job.targets[0],[base],next(iter(job.sources.values())))
+        self.assertEqual([e.event_url for e in job.events],[url])
+        self.assertEqual(self.service.fetch.await_count,3)
 
     async def test_live_query_previews_cache_and_fetches_new_domain(self):
         @asynccontextmanager

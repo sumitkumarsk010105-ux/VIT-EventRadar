@@ -1,3 +1,9 @@
+from datetime import date
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, AwareDatetime
+from backend.models import Kind, Mode
+
+
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -18,12 +24,6 @@ from backend.config import tinyfish_key
 
 class DiscoveryError(RuntimeError):
     """Safe to display without logging provider payloads or headers."""
-
-
-from datetime import date
-from typing import Literal
-from pydantic import BaseModel, ConfigDict, AwareDatetime
-from backend.models import Kind, Mode
 
 
 class AgentResult(BaseModel):

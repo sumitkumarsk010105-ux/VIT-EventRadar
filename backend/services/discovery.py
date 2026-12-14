@@ -1,6 +1,7 @@
 """One bounded, user-initiated discovery job. No scheduler or recurring calls."""
 import asyncio
 import hashlib
+import logging
 import os
 import re
 from dataclasses import asdict, dataclass, field
@@ -42,6 +43,10 @@ class Coverage:
 class SearchJob:
     def __init__(self, request: SearchRequest, cache: Cache, *, timeout=None, agent_limit=None):
         self.id = uuid4().hex
+        if request.query and "end_date" not in request.model_fields_set:
+            first, last = intent(request)[1:]
+            if last >= first and (last-request.start_date).days <= 366:
+                request = request.model_copy(update={"end_date":last})
         self.request = request
         self.cache = cache
         normalized = request.model_dump(mode="json", exclude={"force_refresh"})
@@ -73,6 +78,9 @@ class SearchJob:
             except ValidationError:
                 continue
             self.known_ids.add(event.id)
+            if re.search(r"(^|\.)hackathonradar\.com/",event.event_url.split("//")[-1]):
+                continue
+            event.id = identity(re.split(r"\s+-\s+CompeteHub\b",event.name,flags=re.I)[0],event.start_date)
             if matches_query(self.request, event) and exclusion(event, self.request) not in {
                     "outside_window", "event_type", "fee"}:
                 candidates.append(event.model_copy(update={"cached":True}))
@@ -153,6 +161,11 @@ class SearchJob:
                                for e in self.events + self.excluded):
                         self.events.append(prior)
                         self.provider.oldest = min(self.provider.oldest, prior.retrieved_at)
+        if self.request.query:
+            stats = self.summary()
+            logging.getLogger("uvicorn.error").info(
+                "Research completed: local=%d live=%d new=%d calls=%s",
+                stats["local_matches"],stats["live_matches"],stats["new_events"],stats["calls"])
         if (self.events or self.excluded) and self.provider:
             try:
                 self.cache.put("request", self.key, {
@@ -241,7 +254,7 @@ class SearchJob:
         words = intent(self.request)[0].split()
         wanted.sort(key=lambda u:-sum(w in u.lower() for w in words))
         follow = list(dict.fromkeys(wanted))[:4 if not depth else 2]
-        if next_page and not follow:
+        if next_page and not row.discovered:
             follow.append(next_page)
         follow = follow[:max(0,26-len(self.inspected))]
         self.inspected.update(follow)
@@ -262,10 +275,11 @@ class SearchJob:
             if BLOCKED.search(raw[:800]):
                 row.issues.append("Access restricted: " + page.url)
                 continue
+            row.pages += 1
+            row.cached_pages += int(hit)
             if self.request.query and depth < 2 and (listing(page.url) or re.search(r"[?&]page=2\b|/page/2/?$",page.url)):
                 if await self.explore(page,row,depth):
                     continue
-            agent = False
             meta = None
             if page.url in metadata:
                 fields, date_stamp, date_hit, final = metadata[page.url]
@@ -275,11 +289,9 @@ class SearchJob:
             if not raw.strip():
                 row.issues.append("Empty content: " + page.url)
                 continue
-            row.pages += 1
-            row.cached_pages += int(hit)
             origin = source if source.domains else source_for(page.url, source.name)
             try:
-                event = None if listing(page.url) else extract(origin, page, stamp, hit, meta, agent)
+                event = None if listing(page.url) else extract(origin, page, stamp, hit, meta)
                 if event is None and page.url not in metadata and (
                         self.request.event_url or origin.name in ("Luma","Eventbrite","Devpost")):
                     async for html, when, cached in self.provider.pages(origin, [page.url], row.issues, html=True):
@@ -343,8 +355,6 @@ class SearchJob:
         try:
             query = self.request.query or page.title or source.topic
             result = await self.provider.call("agent", self.provider.service.read_dynamic,base,query,3-len(visited))
-            if isinstance(result,str):
-                return extract(source,page.model_copy(update={"text":result}),now(),False,agent=True)
             if not result or not result.success or not result.event_name or not result.start_date:
                 row.issues.append("Agent unavailable or insufficient evidence: "+base)
                 return None
@@ -378,6 +388,9 @@ def matches_query(request, event):
     query, first, last = intent(request)
     if event.start_date>last or (event.end_date or event.start_date)<first:
         return False
+    if " or " in query:
+        return any(matches_query(request.model_copy(update={"query":part}),event)
+                   for part in query.split(" or ") if part)
     terms = re.findall(r"[\w]+", query.casefold())
     ignore = {"upcoming","in","the","at","near","for","on","event","events","this","next"}
     def match(term):
@@ -389,6 +402,8 @@ def matches_query(request, event):
             return event.mode in ("online","hybrid") or (not event.mode and "online" in target)
         if term=="ai":
             return "AI/ML" in event.themes or bool(re.search(r"\bai\b",event.name,re.I))
+        if term=="free":
+            return (event.registration_fee or "").lower() in ("free","0","0 inr","nada.")
         if term=="coding":
             return bool(event.technologies or "Web Development" in event.themes or re.search("coding|programming|code",target))
         if len(term)<=3:
